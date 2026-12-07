@@ -11,7 +11,7 @@
  * 两者都通过才放行；服务器不可达时按本地码放行，联网后自动补验。
  */
 
-const APP_VERSION = '2.16.0';
+const APP_VERSION = '2.18.0';
 const DEV_NAME = '孤汩';
 const DEV_QQ = '692962849';
 const DEV_MAIL = '692962849@qq.com';

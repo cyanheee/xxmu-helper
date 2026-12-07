@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 import os, re, io, collections
 
-D = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\web'
+D = r'D:\aigc\xxmuhelper\xxmu-app\web'
 KEYS = collections.defaultdict(set)
 
 pat = re.compile(r"['\"](xxmu_[A-Za-z0-9_]+)['\"]")

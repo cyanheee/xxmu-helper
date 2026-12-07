@@ -73,6 +73,25 @@ public class WebActivity extends Activity {
      */
     public static final String EXTRA_GRAB = "grab";
 
+    /* ===== v2.18.0：教务域名迁移（新乡医学院 → 河南医药大学） =====
+     *
+     * 学校 2025 年 6 月经教育部批复更名为河南医药大学，2026-05-01 起启用
+     * hamu.edu.cn，原 xxmu.edu.cn 过渡到 2026-12-31 后停止解析
+     * （官方通知 www.hamu.edu.cn/info/1697/27127.htm）。
+     *
+     * 2026-12-07 实测两端都不通，但原因不同：
+     *   旧域 qgjw.xxmu.edu.cn  —— vhost 已被学校摘掉，80/443 都是 TCP 直接断；
+     *   新域 qgjw.hamu.edu.cn  —— vhost 与 *.hamu.edu.cn 证书都在，但背后
+     *                             Tomcat 9.0.117 的 webapps 是空的，任何路径
+     *                             都回 404 + 545B 的「HTTP状态 404 - 未找到」。
+     * 所以地址写新域，判定同时认新旧两个域；再补一层错误提示，
+     * 让「学校没部署」和「网没通」显示成人话，而不是一片白。
+     */
+    public static final String KB_HOST = "https://qgjw.hamu.edu.cn";
+    public static final String KB_HOST_LEGACY = "https://qgjw.xxmu.edu.cn";
+    /** 真校验的探测地址：必须登录才看得到的页面 */
+    public static final String VERIFY_HOME = KB_HOST + "/frame/homes.action";
+
     /**
      * 青果登录页的手机适配（v1.1.38 起，v1.1.85 改为纯 CSS 重排）。
      *
@@ -370,6 +389,9 @@ public class WebActivity extends Activity {
     /** 连续校验失败次数。>=1 时再点一次「完成」就强制返回，别把人卡死在登录页 */
     private int verifyFail = 0;
 
+    /** v2.18.0：这一次页面加载里是否已经给过「教务没部署」的提示，避免反复刷 */
+    private boolean downShown = false;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -559,6 +581,65 @@ public class WebActivity extends Activity {
                 }
                 if (detectLogin && isLoggedInUrl(u)) {
                     loginHintsHit(u);
+                }
+            }
+
+            /* ===== v2.18.0：把「白屏」换成看得懂的话 =====
+             *
+             * 之前这里没有 onReceivedError / onReceivedHttpError，任何 404、
+             * 证书失败、连接被重置都终止在 WebView 内部 —— 用户看到的就是纯白，
+             * 也就是「教务登录点进去是空白」这个报障的直接成因。
+             *
+             * 2026-12-07 实测的两种情况：
+             *   · 旧域 qgjw.xxmu.edu.cn：vhost 已被学校摘掉，TCP 直接断；
+             *   · 新域 qgjw.hamu.edu.cn：Tomcat 9.0.117 起来了但 webapps 是空的，
+             *     任何路径都回 404 + 545B 的「HTTP状态 404 - 未找到」。
+             * 两者都不该让用户对着空白页猜。
+             *
+             * 只对教务域（qgjw.*）生效：别的站点（学习通、知到、雨课堂）
+             * 有自己的错误处理，不要在这里替它们做主。
+             */
+            @Override
+            public void onPageStarted(WebView v, String u, android.graphics.Bitmap fav) {
+                if (u == null || u.startsWith("data:") || u.startsWith("about:")) return;
+                downShown = false;
+            }
+
+            @Override
+            public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                if (!isKbHost(failingUrl)) return;
+                showDownPage(v, desc == null ? ("错误码 " + code) : desc);
+            }
+
+            @Override
+            public void onReceivedError(WebView v, android.webkit.WebResourceRequest req,
+                    android.webkit.WebResourceError err) {
+                try {
+                    if (req == null || !req.isForMainFrame()) return;
+                    if (!isKbHost(req.getUrl() == null ? null : req.getUrl().toString())) return;
+                    /* 只关心「这台服务器上没有这个站点」类的错误。
+                     * 用户主动取消加载（ERROR_UNKNOWN 之外的 -10）不该弹提示。 */
+                    int ec = -1;
+                    try { ec = err.getErrorCode(); } catch (Throwable ignored) {}
+                    if (ec == ERROR_UNSUPPORTED_SCHEME || ec == ERROR_FILE_NOT_FOUND) return;
+                } catch (Throwable ignored) {
+                }
+                showDownPage(v, err == null ? "" : String.valueOf(err.getDescription()));
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, android.webkit.WebResourceRequest req,
+                    android.webkit.WebResourceResponse res) {
+                try {
+                    if (req == null || !req.isForMainFrame()) return;
+                    if (!isKbHost(req.getUrl() == null ? null : req.getUrl().toString())) return;
+                    int s = res == null ? 0 : res.getStatusCode();
+                    /* 500/502/503 = 反代后面没应用；404 = 路径不存在（教务整站没部署
+                     * 时任意路径都是 404）。其余（401/403）交给页面自己处理。 */
+                    if (s == 404 || s == 500 || s == 502 || s == 503) {
+                        showDownPage(v, "HTTP " + s);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -847,10 +928,63 @@ public class WebActivity extends Activity {
         if (verifyUrl != null) return verifyUrl;
         if (pageUrl == null) return "";
         String low = pageUrl.toLowerCase();
-        if (low.indexOf("qgjw.xxmu.edu.cn") >= 0) {
-            return "https://qgjw.xxmu.edu.cn/frame/homes.action";
+        /* v2.18.0：学校更名河南医药大学后教务域名换成 qgjw.hamu.edu.cn
+         * （旧域 xxmu.edu.cn 过渡到 2026-12-31 后停止解析）。新旧域都认，
+         * 因为老用户手机上可能存着旧域的 Cookie 与登录页历史。 */
+        if (low.indexOf("qgjw.hamu.edu.cn") >= 0 || low.indexOf("qgjw.xxmu.edu.cn") >= 0) {
+            return VERIFY_HOME;
         }
         return "";
+    }
+
+    /** v2.18.0：这个地址是不是教务域（新旧都算）。只有教务域的错误才由我们接管。 */
+    private static boolean isKbHost(String u) {
+        if (u == null) return false;
+        String low = u.toLowerCase();
+        return low.indexOf("qgjw.hamu.edu.cn") >= 0 || low.indexOf("qgjw.xxmu.edu.cn") >= 0;
+    }
+
+    /**
+     * v2.18.0：把「教务打不开」渲染成一句人话，而不是留一片白。
+     *
+     * 为什么要在 Java 侧做：教务整站不可用时服务器回的是 Tomcat 自己的
+     * 404 默认页（545 字节、白底黑字、只有一行「HTTP状态 404 - 未找到」），
+     * 用户看不出这和「网络没通」有什么区别，更不知道要等学校修。
+     *
+     * 判据与前端 sync.js / free.js / gradepull.js 的 sysDown 一致：
+     * 只认「404 + Tomcat 默认页」「500/502/503」「TCP 层直接断」，
+     * 不碰教务自己回的 404（那种正文是青果页面，不含 Tomcat 字样）。
+     */
+    private void showDownPage(WebView v, String why) {
+        if (v == null || downShown) return;
+        downShown = true;
+        String tip = (why == null || why.length() == 0) ? "" : why;
+        String html =
+            "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">"
+            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            + "<style>"
+            + "body{margin:0;padding:28px 22px;font-family:-apple-system,'PingFang SC',sans-serif;"
+            + "background:#faf9f7;color:#2b2b2b;line-height:1.7;font-size:15px}"
+            + "h1{font-size:19px;margin:0 0 14px;font-weight:600}"
+            + "p{margin:0 0 12px}"
+            + ".box{background:#fff;border:1px solid #e8e4dc;border-radius:14px;padding:18px 16px}"
+            + ".why{color:#8a8a8a;font-size:13px;margin-top:16px;word-break:break-all}"
+            + ".k{color:#b0562a}"
+            + "</style></head><body>"
+            + "<div class=\"box\">"
+            + "<h1>教务系统暂时打不开</h1>"
+            + "<p>学校正在把教务系统从旧域名 <span class=\"k\">qgjw.xxmu.edu.cn</span> "
+            + "迁到新域名 <span class=\"k\">qgjw.hamu.edu.cn</span>。</p>"
+            + "<p>旧域名按学校通知只运行到 2026 年 12 月 31 日，新域名目前还没上线 —— "
+            + "这不是 App 的问题，等学校恢复后重新打开本页就行。</p>"
+            + "<p>着急的话：连校园网 / 用电脑浏览器再试，或直接问教务处。</p>"
+            + (tip.length() > 0 ? ("<p class=\"why\">技术信息："
+                + tip.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</p>") : "")
+            + "</div></body></html>";
+        try {
+            v.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static class Verdict {

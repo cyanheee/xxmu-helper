@@ -1,7 +1,7 @@
 # 把项目发布到 GitHub —— 操作指引
 
 > **2026-11-10 现状**：仓库已在 GitHub 上（`https://github.com/cyanheee/xxmu-helper`），本地路径是
-> `C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app`，当前代码版本 **v1.1.62 / 1162**。
+> `D:\aigc\xxmuhelper\xxmu-app`，当前代码版本 **v1.1.62 / 1162**。
 > 下面第 1～4 步是首次发布时的历史步骤，仓库建好之后可跳过；日常发版直接看第三节。
 > 作者联系方式：QQ `692962849`，邮箱 `692962849@qq.com`，更新群 `1097668324`。
 >
@@ -63,7 +63,7 @@
 # Git 不在 PATH 里时先加一次（装完 Git 后新开窗口通常就有了）
 $env:Path += ';C:\Program Files\Git\cmd'
 
-cd "C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app"
+cd "D:\aigc\xxmuhelper\xxmu-app"
 
 # 把 <你的用户名> 换成你的 GitHub 用户名
 git remote add origin https://github.com/<你的用户名>/xxmu-helper.git
@@ -107,7 +107,7 @@ GitHub 仓库页 → 右侧 **Releases** → **Draft a new release**
 
 ```powershell
 $env:Path += ';C:\Program Files\Git\cmd'
-cd "C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app"
+cd "D:\aigc\xxmuhelper\xxmu-app"
 
 # 1. 先扫一遍，确认没带进敏感文件
 python -X utf8 tools\scan_secrets.py

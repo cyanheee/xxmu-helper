@@ -5,7 +5,7 @@
 把框架页/菜单里的真链接抓出来，再逐个访问验真。
 """
 import sys, re, time
-ROOT = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\core'
+ROOT = r'D:\aigc\xxmuhelper\xxmu-app\core'
 sys.path.insert(0, ROOT)
 import kingo
 

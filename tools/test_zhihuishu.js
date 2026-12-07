@@ -1,4 +1,4 @@
-/* 知到（智慧树）适配器 · 方案 C 双探针 离线回归测试（v1.1.80 · 定 B 主线接活）
+/* 知到（智慧树）适配器 · 方案 C 双探针 离线回归测试（v1.1.83 · 重定向环修复）
  *
  * 门禁钉住的是**行为**，不发任何真网络请求（SOURCES.http 用假路由替身）：
  *   ① 注册契约：去掉 alwaysDegraded、给真 loginUrl、loggedIn/openLogin/logout/fetch 齐全；
@@ -18,7 +18,10 @@
  *   ⑬ v1.1.79 登录链路修复（v1.1.80 保留）：okHints 永不命中的哨兵、真登录判据独立 AUTH_KEY、
  *      覆盖 __onSrcDone_ 回跳只有「完成」且验到 cookie 才写、cancel/无 cookie 清、logout 清干净；
  *   ⑭ v1.1.80 课程解析：extract_course_id 口径（courseInfo.courseId 下探）、缺 recruitId 跳过、
- *      result.totalCount 分页翻页、不拿空 recruitId 造占位请求。
+ *      result.totalCount 分页翻页、不拿空 recruitId 造占位请求；
+ *   ⑮ v1.1.96 网络抖动重试：作业清单首次 HTTP -1 → 自动重试一次认出；
+ *   ⑯ v1.1.83 重定向环：TooManyRedirects / ProtocolException 两种口径都认作环、认出来不重试、
+ *      整轮作业清单全是环时自动退回 A 探针读作业页快照，普通 401 不降级（不掩盖真故障）。
  *
  * 用 Node vm 注入假的 SOURCES / XXMU / Host / CX，不碰真机、不联网。
  * 用法：node tools/test_zhihuishu.js   退出码 0 = 全过
@@ -144,7 +147,7 @@ function hwReqJson(body) {
 }
 
 async function main() {
-  console.log('\n[v1.1.80] 知到适配器（方案 C 双探针 · 定 B 主线接活）离线断言');
+  console.log('\n[v1.1.83] 知到适配器（方案 C 双探针 · 重定向环修复）离线断言');
 
   /* ---------- ① 注册契约 ---------- */
   const A = load({});
@@ -452,8 +455,8 @@ async function main() {
 
     /* ⑥ 诊断/错误文案引导用户手动点「完成」 */
     ok('⑬ 未登录错误文案写明「点右上角完成」', /完成/.test(String(fr.error || '')), fr.error);
-    ok('⑬ 诊断首行标注 v1.1.80 且说明不再自动秒关',
-      /v1\.1\.80/.test(String(fr.diag || '')) && /不再自动秒关/.test(String(fr.diag || '')), fr.diag);
+    ok('⑬ 诊断首行标注 v1.1.83 且说明不再自动秒关',
+      /v1\.1\.83/.test(String(fr.diag || '')) && /不再自动秒关/.test(String(fr.diag || '')), fr.diag);
   }
 
   /* ---------- ⑭ v1.1.80 课程解析：extract_course_id / 缺 recruitId / 分页 ---------- */
@@ -523,6 +526,69 @@ async function main() {
       .filter(u => !/studentexam-api/.test(u.cookieUrl));
     ok('⑮ 重试请求仍锁 studentexam-api，未换域', badCookie.length === 0,
       badCookie.map(u => u.cookieUrl).join('|'));
+  }
+
+  /* ---------- ⑯ v1.1.83 重定向环：不重试 + 整轮全环自动退 A ----------
+   * 真机症状：作业清单 2 次请求全 HTTP code=-1，错误只有
+   * 「ProtocolException:Too many follow-up requests: 21」——OkHttp 追到第 21 跳
+   * 抛的，服务端在连环 302。这组断言钉住三件事：
+   *   1) 认得出「环」这种失败（宿主新口径 TooManyRedirects / 旧口径 ProtocolException 文案）；
+   *   2) 认出来就不重试（重试只是再追 20 跳、再花 20 秒，结论一样）；
+   *   3) 整轮作业清单全是环 → 自动退回 A 探针读作业页快照，而不是给用户一个 0 条。 */
+  {
+    const csOne = { code: 200, result: { totalCount: 1,
+      courseOpenDtos: [{ recruitId: 'R1', courseId: 1001, courseName: '甲' }] } };
+    const LOOP_NEW = { __err: 'TooManyRedirects:超过 5 跳仍未落地，跳转链：302 https://passport.zhihuishu.com/login → 302 https://studentexam-api.zhihuishu.com/x' };
+    const LOOP_OLD = { __err: 'ProtocolException:Too many follow-up requests: 21' };
+    const snap = JSON.stringify({
+      u: 'https://onlineexamh5new.zhihuishu.com/stuExamWeb.html#/webExamList',
+      text: '未上交 已上交', frames: [], tables: [],
+      list: [{ courseName: '医学影像学', examName: '第三章测验', endDate: dl, startTime: st, state: 1 }],
+    });
+
+    /* 环不重试：每门课每档只发 1 次（1 门课 × flag 1/2 = 2 次，而不是 4 次） */
+    const s1 = load({ queryShareCourseInfo: csOne, getStudentHomework: LOOP_NEW },
+      { prefs: prefsB() });
+    const r1 = await s1.spec.fetch(function () {});
+    const hw1 = s1.calls.bodies.filter(b => /getStudentHomework/.test(b.url));
+    ok('⑯ 认出新口径 TooManyRedirects：不重试（每档只发 1 次）',
+      hw1.length === 2, hw1.length);
+    ok('⑯ 诊断写明「服务端重定向环（不再重试）」',
+      /重定向环（不再重试）/.test(String(r1.diag || '')), String(r1.diag || '').slice(0, 300));
+    ok('⑯ 诊断保留跳转链原文（能看见从哪跳到哪）',
+      /跳转链/.test(String(r1.diag || '')), String(r1.diag || '').slice(0, 300));
+
+    /* 旧口径也认：宿主还是老版本时的 ProtocolException 文案 */
+    const s2 = load({ queryShareCourseInfo: csOne, getStudentHomework: LOOP_OLD },
+      { prefs: prefsB() });
+    const r2 = await s2.spec.fetch(function () {});
+    const hw2 = s2.calls.bodies.filter(b => /getStudentHomework/.test(b.url));
+    ok('⑯ 旧口径 ProtocolException 也认作环：同样不重试',
+      hw2.length === 2, hw2.length);
+    ok('⑯ 旧口径也被记进诊断', /重定向环（不再重试）/.test(String(r2.diag || '')), '');
+
+    /* 整轮全环 → 自动退 A 探针，读作业页快照拿回清单 */
+    const prefsA = prefsB(); prefsA[FIND_KEY] = snap;
+    const s3 = load({ queryShareCourseInfo: csOne, getStudentHomework: LOOP_NEW },
+      { prefs: prefsA });
+    const r3 = await s3.spec.fetch(function () {});
+    ok('⑯ 整轮全环 → 自动退回 A 探针并读出清单（state=ok）',
+      r3.state === 'ok' && (r3.works || []).length === 1,
+      JSON.stringify(r3).slice(0, 260));
+    ok('⑯ 退 A 后清单来自作业页快照（认出「第三章测验」）',
+      /第三章测验/.test(JSON.stringify(r3.works || [])), JSON.stringify(r3.works || []));
+    ok('⑯ 诊断写清「全部是重定向环」并说明已退 A',
+      /全部是重定向环/.test(String(r3.diag || '')) && /退回 A 探针/.test(String(r3.diag || '')),
+      String(r3.diag || '').slice(-400));
+
+    /* 普通失败（401）不降级：别把真实故障掩盖成「换个模式看看」 */
+    const s4 = load({ queryShareCourseInfo: csOne, getStudentHomework: { __err: 'HTTP 401' } },
+      { prefs: prefsA });
+    const r4 = await s4.spec.fetch(function () {});
+    ok('⑯ 普通 401 失败不触发退 A（仍是 degraded，不掩盖真故障）',
+      r4.state === 'degraded', r4.state);
+    ok('⑯ 普通 401 诊断里不出现「全部是重定向环」',
+      !/全部是重定向环/.test(String(r4.diag || '')), '');
   }
 
   console.log('\n' + (fail ? '[FAIL]' : '[PASS]') + '  ' + (pass + fail) + ' assertions: pass=' + pass + ' fail=' + fail);

@@ -2,7 +2,7 @@
 # Pure ASCII source so PS 5.1 reads it without codepage surprises.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$root = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+$root = 'D:\aigc\xxmuhelper\xxmu-app'
 $src  = $root + '\design\sketch\shots'
 $dst  = $root + '\publish\qq-channel'
 New-Item -ItemType Directory -Force -Path $dst | Out-Null

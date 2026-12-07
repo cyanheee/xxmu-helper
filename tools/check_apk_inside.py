@@ -416,4 +416,8 @@ print("v216 html no 二级菜单         :", 'id="admListTab"' not in _c16 and '
 print("v216 tut content ver 12       :", "const TUT_CONTENT_VER = 12" in _t16)
 # AXML 里字符串以 UTF-16LE 存在 string pool；versionCode 是整数不放文本，
 # 版本一致性由 verify_apk.py 从 manifest 正式解析校验（五件套已过）。
-print("v216 manifest versionName     :", "2.16.0".encode("utf-16-le") in mft)
+# 版本号跟随 assets/about.js（别再硬编码，否则每次发版这条必 False）。
+import re as _re
+_m = _re.search(r"APP_VERSION\s*=\s*'([0-9.]+)'", _a15)
+_cur_ver = _m.group(1) if _m else ''
+print("manifest versionName in AXML  :", bool(_cur_ver) and _cur_ver.encode("utf-16-le") in mft, "(" + _cur_ver + ")")

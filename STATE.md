@@ -1,7 +1,7 @@
 # 河医大助手 · 当前状态（STATE）
 
 > 自动生成，**别手改**。重新生成：`python tools/state.py`。
-> 生成时间：2026-11-24 11:20
+> 生成时间：2026-12-07 11:08
 > 接手一个会话时只读这一页；架构与踩坑细节见 [HANDOFF.md](HANDOFF.md)，
 > 历史每一版改了什么见 [docs/handoff/changelog.md](docs/handoff/changelog.md)，
 > 待办见 [docs/handoff/todo.md](docs/handoff/todo.md)。
@@ -10,20 +10,20 @@
 
 | 位置 | 值 |
 |---|---|
-| AndroidManifest versionName | **2.16.0** |
-| AndroidManifest versionCode | **21600** |
-| web/about.js APP_VERSION | 2.16.0 |
-| web/index.html #aboutVer | 2.16.0 |
+| AndroidManifest versionName | **2.18.0** |
+| AndroidManifest versionCode | **21800** |
+| web/about.js APP_VERSION | 2.18.0 |
+| web/index.html #aboutVer | 2.18.0 |
 
 ## 2. 本地最新的包
 
 | 项 | 值 |
 |---|---|
-| 文件 | `apk/xxmu-helper-v2.16.0.apk` |
-| 大小 | 1077750 字节 |
-| SHA-256 | `c849d08fead70d9f0c895a735e17e763ca7f2ef39da0314a19e4791e50b05d60` |
-| 出包时间 | 2026-11-24 11:20 |
-| 包内版本（aapt2） | 2.16.0 / 21600 |
+| 文件 | `apk/xxmu-helper-v2.18.0.apk` |
+| 大小 | 1085942 字节 |
+| SHA-256 | `d31aa9230056e2dead7be1dbac91a77caa375c008e5d2d4c3ef2515894c5d09f` |
+| 出包时间 | 2026-12-07 11:06 |
+| 包内版本（aapt2） | 2.18.0 / 21800 |
 
 注意：**多个版本常常字节数相同**（v1.1.16 与 v1.1.17 都是 558650），
 只能靠 SHA-256 和包内符号区分，别用大小认版本。
@@ -34,12 +34,12 @@
 
 | 字段 | 值 |
 |---|---|
-| latest.version | **2.15.0** |
-| latest.code | 21500 |
+| latest.version | **2.17.1** |
+| latest.code | 21701 |
 | latest.size | 1081846 |
-| latest.sha256 | `c9eb17f35c20cd06` |
-| latest.url | https://www.xxmuhelper.top/v1/apk?v=c9eb17f35c20 |
-| apk.name（blob 里实际的包） | xxmu-helper-v2.15.0.apk |
+| latest.sha256 | `e3ae3f59f5e6cd9e` |
+| latest.url | https://www.xxmuhelper.top/v1/apk?v=e3ae3f59f5e6 |
+| apk.name（blob 里实际的包） | xxmu-helper-v2.17.1.apk |
 | min.code（强制淘汰线） | 0 |
 | enforceVer | False |
 | updPolicy | nag |
@@ -48,44 +48,44 @@
 
 > 线上 latest 与本地最新的包**不是同一个**（sha 不同）。
 
-> 本地已到 **2.16.0**，线上还是 **2.15.0** —— 新版本**还没发**。
+> 本地已到 **2.18.0**，线上还是 **2.17.1** —— 新版本**还没发**。
 > （用户说「继续写」不等于授权发布；只有说「上线/发版/发布」才切 latest。）
 
 ## 4. 仓库位置
 
 | 项 | 值 |
 |---|---|
-| 分支 | main @ `eac534c` |
-| 远程 main（API 实读） | `eac534c` |
-| 与远程内容 | **不一致**（逐文件比 326 个 blob sha：不一致 37 / 远程多出 0；STATE.md 自指，不计入） |
-| 未提交改动 | 679 个文件 |
+| 分支 | main @ `41c5143` |
+| 远程 main（API 实读） | `41c5143` |
+| 与远程内容 | **不一致**（逐文件比 1092 个 blob sha：不一致 53 / 远程多出 0；STATE.md 自指，不计入） |
+| 未提交改动 | 57 个文件 |
 
 最近提交：
 
 ```
+41c5143 release: v2.16.0 (code 21600)
 eac534c release: v1.1.97 (code 1197)
 e52c768 release: v1.1.82 (code 1182)
 da9980e release: v1.1.81 (code 1181)
 22d37ee release: v1.1.80 (code 1180)
 ad04b85 release: v1.1.62 —— 空调防呆/套间AB、学号对齐、图片方向编辑、WIKI自动刷新、官网与README同步
-57f4031 chore: prune debug screenshots and third-party reference images
 ```
 
 未提交：
 
 ```
-M STATE.md
+M QA-v1.1.61.md
+ M QA-v1.1.62.md
+ M STATE.md
  M android/AndroidManifest.xml
- M android/res/mipmap-hdpi/ic_launcher.png
- M android/res/mipmap-mdpi/ic_launcher.png
- M android/res/mipmap-xhdpi/ic_launcher.png
- M android/res/mipmap-xxhdpi/ic_launcher.png
- M android/res/mipmap-xxxhdpi/ic_launcher.png
- M android/src/com/xxmu/helper/ClassWidget.java
+ M android/src/com/xxmu/helper/Http.java
  M android/src/com/xxmu/helper/MainActivity.java
- M android/src/com/xxmu/helper/ReminderReceiver.java
- M android/src/com/xxmu/helper/ReminderScheduler.java
+ M android/src/com/xxmu/helper/WebActivity.java
  M design/icons/CURRENT.txt
+ M design/sketch/_apply_v1170.py
+ M design/sketch/_crop.ps1
+ M design/sketch/_dump_home.py
+ M design/sketch/_gh_release_v1162.py
 ```
 
 ## 5. 常用命令（复制即用）

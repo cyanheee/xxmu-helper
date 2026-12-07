@@ -207,6 +207,42 @@ const OLD = 'https://xxmu-auth.pages.dev';
     else { total++; console.log('    ✓'); }
   }
 
+  console.log('\n[10] v2.17.0：记住的入口后来 Timeout → 自动回退另一个（管理后台 Timeout 根因）');
+  {
+    /* 真凶复现：liveHost=NEW 记住后，NEW 开始 25 秒 Timeout。
+     * 旧代码只打 liveHost 一个 → 超时直接失败；新代码必须继续试 OLD。 */
+    const m = make({
+      [NEW + '/v1/config']: ['200|{"ok":true}', 'ERR:Timeout:请求超时'],
+      [OLD + '/v1/config']: ['200|{"ok":true}'],
+      [NEW + '/v1/admin/list']: ['ERR:Timeout:请求超时'],
+      [OLD + '/v1/admin/list']: ['200|{"ok":true,"rows":[]}'],
+    });
+    /* 第一次：NEW 通，记住 NEW。 */
+    await m.api.fetchAny('/v1/config', 'GET', '', '', '', '');
+    eq(m.api.getLive(), NEW, '先记住 NEW');
+    const before = m.calls.length;
+    /* 第二次：NEW 已 Timeout，必须回退 OLD 拿到响应，而不是把 Timeout 交上去。 */
+    const raw = await m.api.fetchAny('/v1/admin/list', 'GET', '', '', '', 'SECRET');
+    eq(raw, '200|{"ok":true,"rows":[]}', '拿回退入口的响应，不是 Timeout');
+    eq(m.calls.length - before, 2, 'NEW 一次 + OLD 一次，两个都试过');
+    ok(m.calls[before].url.indexOf(NEW) === 0, '坏入口排在第一位先试');
+    ok(m.calls[before + 1].url.indexOf(OLD) === 0, '超时后回退到另一个入口');
+    eq(m.api.getLive(), OLD, '改记住通的 OLD');
+  }
+
+  console.log('\n[11] v2.17.0：两个入口全 Timeout → 清掉 liveHost 让下次重探');
+  {
+    const m = make({
+      [NEW + '/v1/config']: ['200|{"ok":true}', 'ERR:Timeout:x'],
+      [OLD + '/v1/config']: ['ERR:Timeout:y'],
+    });
+    await m.api.fetchAny('/v1/config', 'GET', '', '', '', '');
+    eq(m.api.getLive(), NEW, '先记住 NEW');
+    const raw = await m.api.fetchAny('/v1/config', 'GET', '', '', '', '');
+    eq(raw, 'ERR:Timeout:y', '两个都超时，返回最后一个错误');
+    eq(m.api.getLive(), '', '全失败后清掉 liveHost，不死磕坏入口');
+  }
+
   console.log('\n' + (bad === 0
     ? '  [PASS] 双入口回退逻辑通过 ' + total + ' 项'
     : '  [FAIL] ' + bad + '/' + total + ' 项未过'));

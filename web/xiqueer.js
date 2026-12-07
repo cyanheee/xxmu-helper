@@ -40,7 +40,10 @@
 (function () {
   'use strict';
 
-  const BASE = 'https://qgjw.xxmu.edu.cn';
+  /* v2.18.0：学校 2025 年更名河南医药大学，教务域名换成 qgjw.hamu.edu.cn
+   * （旧域 xxmu.edu.cn 过渡到 2026-12-31 后停止解析）。新旧域都保留匹配，
+   * 因为用户手机上可能还留着旧域名的 Cookie / 快照，别让它们被判成外站。 */
+  const BASE = 'https://qgjw.hamu.edu.cn';
   const HOME = BASE + '/';                 // 教务门户首页：登录后有完整菜单，能点到考试安排
   const HOST = BASE + '/';
   const SNAP_KEY = 'xxmu_xq_capture';     // 导入快照 {exams,url,at,diag}
@@ -607,7 +610,8 @@
     const u = String((p && p.url) || '');
     const low = u.toLowerCase();
     let s = 0;
-    if (low.indexOf('qgjw.xxmu.edu.cn') >= 0 || u.indexOf('/student/') >= 0) s += 2;
+    if (low.indexOf('qgjw.hamu.edu.cn') >= 0 || low.indexOf('qgjw.xxmu.edu.cn') >= 0
+        || u.indexOf('/student/') >= 0) s += 2;
     if (p && p.kind === 'download') s += 4;                       // 导出/打印最像课表
     if (low.indexOf('download') >= 0) s += 3;
     if (low.indexOf('params=') >= 0 || low.indexOf('excel') >= 0) s += 4;

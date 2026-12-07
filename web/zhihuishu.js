@@ -1,4 +1,4 @@
-/* 河医大助手 · 知到（智慧树）适配器（v1.1.80 · 方案 C 双探针诊断版 · 定 B 主线接活）
+/* 河医大助手 · 知到（智慧树）适配器（v1.1.83 · 方案 C 双探针诊断版 · 定 B 主线接活）
  *
  * ================== 沿革 ==================
  * v1.1.78 方案 C 双探针起步（探针 A 读官方作业页 DOM / 探针 B 纯 JS AES 直连
@@ -6,6 +6,29 @@
  * （只认用户点右上角「完成」）、独立 AUTH_KEY 真登录判据、覆盖 window[CB]
  * 回跳验 cookie 才写真登录，从根上杜绝「登录页一闪就关 → 没真登录盲发探针
  * → 全 401」——从此不再自动秒关。
+ *
+ * ================== v1.1.83 做什么（重定向环）==================
+ * 真机诊断：课程列表 POST 200 正常解密，作业清单 2 次请求全部 HTTP code=-1，
+ * 错误只有一行
+ *   ProtocolException:Too many follow-up requests: 21
+ * 这行不是「网络抖动」——它是 OkHttp 的 RetryAndFollowUpInterceptor 在追到
+ * 第 21 跳时抛的。也就是服务端在连环 302，而旧实现（Http.java 的
+ * setInstanceFollowRedirects(true)）一直替我们追，一个 Location 都不外露，
+ * 所以诊断里除了这行什么都没留下。
+ *
+ * 环是怎么形成的：Gateway 在 API 域的登录态失效时会 302 回登录页；
+ * OkHttp 跟跳时把 Cookie 头原样搬到新域（它不做域名匹配），新域拿到别的域的
+ * Cookie → 又 302 回来 → 环。所以「Cookie 不能跨域照搬」是根因的一半。
+ *
+ * 这一版两个方向同时修：
+ *   宿主侧（Http.java v1.1.83）：关掉自动跟随，自己跟，最多 5 跳；每跳按新
+ *     URL 重新取 Cookie（MainActivity 用 CookieManager 实现 CookieSource）；
+ *     301/302 的 POST 按浏览器惯例降级 GET；超限时把整条跳转链写进错误文本。
+ *   前端侧（本文件）：认 TooManyRedirects / 跳转链 两种痕迹；识别到环不重试
+ *     （重试只是再追 20 跳、再花 20 秒，结论一样）；若整轮作业清单全是环，
+ *     **自动退回 A 探针**读官方作业页快照——那条路走 WebView 里已登录的会话，
+ *     不受 API 域 cookie 影响。只有「明确的环」才降级；401/500/超时不降级，
+ *     免得把真实故障掩盖成「换个模式看看」。
  *
  * ================== v1.1.80 做什么 ==================
  * YG 的 v1.1.79 模式 B 真机诊断坐实：课程列表返回 {result:{totalCount:0,
@@ -355,6 +378,19 @@
   }
 
   /* ================= B 探针：AES 直连只读端点 ================= */
+
+  /* v1.1.83：服务端连环 302 时宿主回 "ERR:TooManyRedirects:…（跳转链：…）"，
+   * 旧版宿主则是 OkHttp 的 "ProtocolException:Too many follow-up requests: 21"。
+   * 认这两种，是这一版唯一的判据入口——它把「登录态失效被 302 弹回登录页」
+   * 从「移动网抖动」里分出来。不认它，诊断里就只有一行 ProtocolException，
+   * 看不出是环，用户只能反复重试。 */
+  function isRedirectLoop(r) {
+    var s = String((r && r.error) || '') + ' ' + String((r && r.text) || '');
+    return /TooManyRedirects/i.test(s)
+      || /Too many follow-up requests/i.test(s)
+      || /跳转链/.test(s);
+  }
+
   function post(url, dataObj, keyStr, cookieUrl, diag) {
     var body = 'secretStr=' + encodeURIComponent(secretStr(dataObj, keyStr));
     var opt = {
@@ -364,10 +400,14 @@
     };
     function note(s) { if (diag && diag.push) diag.push(s); }
     function failText(r) { return (r && r.error) ? String(r.error) : ('HTTP code=' + codeOf(r)); }
-    // 网络层失败（HTTP -1 / ok:false）多是移动网 DNS/TLS 抖动，重试一次；
-    // 成功或业务响应（code>=0）直接返回，零额外请求，绝不换域/改 cookieUrl。
+    // v1.1.83：重定向环不重试。重试一次只会再追 20 跳、再花 20 秒，
+    // 而结论一模一样（服务端确实在 302 环里）。直接把实情写进诊断。
     return SOURCES.http(url, opt).then(function (r) {
       if (codeOf(r) >= 0) return r;
+      if (isRedirectLoop(r)) {
+        note('服务端重定向环（不再重试）：' + failText(r));
+        return r;
+      }
       var why = failText(r);
       note('网络层失败（' + why + '），自动重试一次');
       return SOURCES.http(url, opt).then(function (r2) {
@@ -511,11 +551,11 @@
               diag.push('作业清单 POST(flag=' + flag + ',course=' + c.courseId
                 + ',recruit=' + c.recruitId + ') → HTTP code=' + codeOf(r)
                 + '，status=' + str(j.status) + '，骨架=' + skeleton(j, 3));
-              return { j: j, co: c, flag: flag };
+              return { j: j, co: c, flag: flag, r: r, loop: isRedirectLoop(r) };
             }, function (e) {
               diag.push('作业清单 POST(flag=' + flag + ',course=' + c.courseId
                 + ') 失败：' + (e && e.error ? e.error : e));
-              return { j: {}, co: c, flag: flag };
+              return { j: {}, co: c, flag: flag, r: e || {}, loop: isRedirectLoop(e) };
             }));
           })(co, f);
         }
@@ -558,6 +598,26 @@
           return { state: 'ok', works: [], exams: [],
             synced_at: Math.floor(Date.now() / 1000), diag: diag.join('\n') };
         }
+
+        /* v1.1.83：整轮都是重定向环（登录态在 API 域失效，服务端把人 302 回
+         * 登录页，OkHttp/宿主跟跳到上限）。这时 B 探针一条都拿不到，
+         * 与其让用户盯着「0 条」反复重试，不如**自动退回 A 探针**读官方作业页
+         * 的快照——那条路走的是 WebView 里已登录的会话，不受 API 域 cookie 影响。
+         * 只有拿到「明确的跳转环」才降级；普通失败（401/500/超时）不降级，
+         * 免得把真实故障掩盖成「换个模式看看」。 */
+        var loopCount = 0, q;
+        for (q = 0; q < resps.length; q++) {
+          if (resps[q] && resps[q].loop) loopCount++;
+        }
+        if (loopCount > 0 && loopCount === resps.length) {
+          diag.push('★ 本轮 ' + loopCount + ' 次作业清单请求全部是重定向环：API 域的登录态'
+            + '已失效（服务端 302 回登录页），接口直连这条路这一轮走不通。');
+          diag.push('★ 已自动退回 A 探针（读官方作业页快照）。想继续用接口直连，'
+            + '先点「登录 / 重新登录知到」重新登一次，再刷新。');
+          step('接口直连被弹回登录页，改读作业页快照');
+          return fetchA(step, diag);
+        }
+
         return finish([], step, diag,
           'B 探针有课程没读通作业清单（status 不是 200 或没返回 studentHomeworkList 数组）。'
           + '这时不能把「没解析出来」当作「没作业」；诊断里记了每门课每次的 '
@@ -601,12 +661,14 @@
   function fetchTodo(onStep) {
     var step = typeof onStep === 'function' ? onStep : function () {};
     var diag = [];
-    diag.push('知到 v1.1.80 诊断包 · 模式 ' + mode() + ' · ' + aesSelfTest()
+    diag.push('知到 v1.1.83 诊断包 · 模式 ' + mode() + ' · ' + aesSelfTest()
       + '（登录已改为点右上角「完成」才生效，不再自动秒关）');
     if (mode() === 'B') {
       diag.push('B 探针（主线）说明：课程列表按 pageNo/status/pageSize、认业务 code=200、'
         + '读 result.courseOpenDtos；作业清单认 status=200、读 rt.studentHomeworkList。'
         + '每一步都记了 URL/HTTP code/业务字段/骨架，据实复验。接口只读，不会替你交作业。');
+      diag.push('v1.1.83 重定向策略：宿主不再自动跟跳，自己最多跟 5 跳、每跳按新 URL 重取 '
+        + 'Cookie；超过就把跳转链写进错误。遇到重定向环不重试，整轮全是环时自动退回 A 探针。');
     }
     if (!loggedIn()) {
       return Promise.resolve({ state: 'degraded',

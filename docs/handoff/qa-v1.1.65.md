@@ -7,7 +7,7 @@
 - 成品：`apk/xxmu-helper-v1.1.65.apk` **884603 字节**，SHA-256 `d7c9fe565409a864b2b97072b10717d3b5194c0543e3480e9b6b34118a026dfa`。
 - 版本：versionName `1.1.65` / versionCode `1165`（`android/AndroidManifest.xml`、`web/about.js`、`web/index.html#aboutVer` 三处同源，由 `tools/bump_ver.py` 写入）。
 - 签名：Signer #1 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，与 v1.1.1 一致，可直接覆盖升级。
-- 构建：`python -X utf8 tools/build_apk.py` 跑两次（修 CSS 后重新 sync_assets 45 文件并重签）→ aapt2 / javac(11) / d8(105) / zipalign / apksigner → `tools/deliver.py` 送桌面 `C:\Users\Administrator\Desktop\xxmuhelper\` 逐字节校验通过。修 CSS 前那版 SHA 前缀 `65e330bad7cd`，最终 `d7c9fe565409…`。884603 字节与 v1.1.64 相同是巧合（45 文件同批资产，仅 3 文件内容变化）。
+- 构建：`python -X utf8 tools/build_apk.py` 跑两次（修 CSS 后重新 sync_assets 45 文件并重签）→ aapt2 / javac(11) / d8(105) / zipalign / apksigner → `tools/deliver.py` 送桌面 `D:\aigc\xxmuhelper\` 逐字节校验通过。修 CSS 前那版 SHA 前缀 `65e330bad7cd`，最终 `d7c9fe565409…`。884603 字节与 v1.1.64 相同是巧合（45 文件同批资产，仅 3 文件内容变化）。
 - 发版说明：`apk/v1.1.65.notes.txt`「v1.1.65 学号确认这条链路更顺了」，277 字，学生视角，只写「万一提示重新登录教务网确认学号，照提示做一遍就好」，管理员/重绑按钮/全员下线等内部词一字未提，末尾群号 `1097668324`。
 
 ## 二、机制与硬红线

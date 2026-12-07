@@ -143,7 +143,11 @@ NEW_JS_SYMBOLS = {
                             # v1.1.80 定 B 主线：课程列表字段名修正 / 删 CAS / 诚实分层
                             "v1.1.80", "function courseIdOf", "result.courseOpenDtos",
                             "totalCount", "function hwResponseOk", "pageNo: p",
-                            "平台确认当前没有待交作业", "本学期没抽到课程"],
+                            "平台确认当前没有待交作业", "本学期没抽到课程",
+                            # v1.1.83 重定向环：前端识别 + 整轮全环退 A
+                            "v1.1.83", "function isRedirectLoop",
+                            "Too many follow-up requests", "重定向环（不再重试）",
+                            "全部是重定向环", "改读作业页快照"],
     # v1.1.81 方案 B：多来源自动刷新调度器（sources.js）+ 雨课堂扫码登录修复（yuketang.js）
     "assets/sources.js": ["function autoSync", "AUTO_RUNNING", "AUTO_GAP = 600",
                           "function statusFingerprint", "function fingerprintChanged",

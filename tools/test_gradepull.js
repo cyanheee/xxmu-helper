@@ -169,7 +169,9 @@ ok(CODE.indexOf('85') < 0 || CODE.indexOf('优秀') >= 0, '6.7 没有把文字�
 /* 反向：不许出现「按位置取列」这种写法（把列号写死成 3 / 4） */
 ok(!/cells\[\s*[2-9]\s*\]/.test(CODE), '6.8 不许按位置硬取列号');
 ok(typeof G.PATHS === 'object' && G.PATHS.length === 3, '6.9 三条候选路径');
-ok(G.BASE === 'https://qgjw.xxmu.edu.cn', '6.10 域名与 sync.js 一致');
+/* v2.18.0：学校更名河南医药大学，教务域名迁到 qgjw.hamu.edu.cn
+ * （旧域 xxmu.edu.cn 过渡到 2026-12-31 后停止解析）。 */
+ok(G.BASE === 'https://qgjw.hamu.edu.cn', '6.10 域名与 sync.js 一致（新域 hamu）');
 
 console.log('\n' + (fail === 0
   ? '✓ 从教务读成绩 v2.6.0 行为测试通过 ' + pass + ' 项'

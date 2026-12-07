@@ -1,7 +1,7 @@
 param([int]$X=60,[int]$Y=600,[int]$W=320,[int]$H=220,[int]$S=2,[string]$Tag='_crop')
 Add-Type -AssemblyName System.Drawing
-$src = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch\shots\v3-kb-light.png'
-$out = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch\shots\' + $Tag + '.png'
+$src = 'D:\aigc\xxmuhelper\xxmu-app\design\sketch\shots\v3-kb-light.png'
+$out = 'D:\aigc\xxmuhelper\xxmu-app\design\sketch\shots\' + $Tag + '.png'
 $img = [System.Drawing.Image]::FromFile($src)
 $bmp = New-Object System.Drawing.Bitmap(($W*$S), ($H*$S))
 $g = [System.Drawing.Graphics]::FromImage($bmp)

@@ -36,6 +36,33 @@ final class Http {
                 body, cookie, contentType, referer, null);
     }
 
+    /* ==================== 受控重定向（v1.1.83） ====================
+     *
+     * 为什么不再交给 setInstanceFollowRedirects(true)：
+     *
+     *   Android 的 HttpURLConnection 底下是 OkHttp。打开自动跟随后，只要服务端
+     *   连环 302，OkHttp 就会一直追，追到第 21 跳时抛
+     *       ProtocolException: Too many follow-up requests: 21
+     *   而且**一个 3xx 的 Location 都不会回给调用方** —— 前端只拿到这一行 ERR
+     *   文本，看不出「从哪跳到哪、为什么停」。
+     *
+     *   知到（智慧树）的作业清单接口就是这个现象：课程列表 200 正常解密，
+     *   作业清单 2 次请求全部 code=-1 且只写 ProtocolException，抽出 0 条。
+     *
+     *   更隐蔽的一半：OkHttp 跟跳时把 Cookie 头原样搬过去（它不做域名匹配），
+     *   一旦跨到别的域，那串 Cookie 就是脏的 → 服务端又 302 回登录页 → 再 302
+     *   回来 —— 环就是这么形成的。真正该做的是**每一跳按新 URL 重新取 Cookie**。
+     *
+     * 所以这里改成：自己跟、最多 MAX_REDIRECTS 跳、每跳按新 URL 重取 Cookie、
+     * 超限时把整条跳转链写进错误文本，让用户/诊断一眼看到实情。
+     */
+    static final int MAX_REDIRECTS = 5;
+
+    /** 按 URL 现取 Cookie 的回调；MainActivity 用 CookieManager 实现它。 */
+    interface CookieSource {
+        String cookieFor(String url);
+    }
+
     /**
      * 通用请求。
      *
@@ -46,67 +73,76 @@ final class Http {
      */
     static String request(String url, String method, String body, String cookie,
                           String contentType, String referer, String extraHeaders) {
+        return request(url, method, body, cookie, contentType, referer, extraHeaders, null);
+    }
+
+    /**
+     * 通用请求 + 跨域重定向时按新 URL 重取 Cookie。
+     *
+     * @param cookieSource 每次跳转后用它取新域名下的 Cookie；null 表示沿用原 Cookie
+     */
+    static String request(String url, String method, String body, String cookie,
+                          String contentType, String referer, String extraHeaders,
+                          CookieSource cookieSource) {
         HttpURLConnection c = null;
         /* 正常读完 = 这条连接可以还回池子（见 finally 的长注释）。 */
         boolean reusable = false;
+        String curUrl = url;
+        String curMethod = method;
+        String curBody = body;
+        String curCookie = cookie;
+        StringBuilder chain = new StringBuilder();
         try {
-            c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(TIMEOUT);
-            c.setReadTimeout(TIMEOUT);
-            c.setRequestProperty("User-Agent", UA);
-            c.setRequestProperty("Accept", "*/*");
-            c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
-            c.setRequestProperty("Accept-Encoding", "gzip");
-            c.setInstanceFollowRedirects(true);
-            if (cookie != null && cookie.length() > 0) {
-                c.setRequestProperty("Cookie", cookie);
-            }
-            if (referer != null && referer.length() > 0) {
-                c.setRequestProperty("Referer", referer);
-            }
-            applyExtra(c, extraHeaders);
+            for (int hop = 0; ; hop++) {
+                c = open(curUrl, curMethod, curBody, curCookie,
+                        contentType, referer, extraHeaders);
+                int code = c.getResponseCode();
 
-            String m = (method == null || method.length() == 0)
-                    ? (body == null ? "GET" : "POST")
-                    : method.toUpperCase(java.util.Locale.ROOT);
-            c.setRequestMethod(m);
-
-            /* ============ 只有真的带体才 setDoOutput ============
-             *
-             * 这是一个曾经把学习通整条抓取链路打死、而且完全不报错的坑：
-             *
-             *   HttpURLConnection 只要调用了 setDoOutput(true)，就会把请求方法
-             *   **静默改成 POST**，哪怕 setRequestMethod("GET") 写在前面也一样。
-             *   实测（JDK17，同一个 URL）：
-             *     setDoOutput(true)  + method=GET → 实际发出 POST → 学习通 405
-             *     不调 setDoOutput    + method=GET → 实际发出 GET  → 学习通 200
-             *
-             *   而 JS 侧调用时传的是空字符串 ''（不是 null），旧代码判 `body != null`
-             *   就成立 → 每一次「GET」请求实际都是 POST → 学习通一律 405。
-             *   现象就是同步说明里只有一句「抓取失败 HTTP 405」，看不出任何线索。
-             *
-             * 所以判据从「body 非 null」改成「这个方法允许带体，且体非空」。
-             * GET / HEAD 一律不带体，也不碰 setDoOutput。 */
-            boolean withBody = body != null
-                    && (body.length() > 0 || "POST".equals(m) || "PUT".equals(m))
-                    && !"GET".equals(m) && !"HEAD".equals(m);
-            if (withBody) {
-                c.setDoOutput(true);
-                if (contentType != null && contentType.length() > 0) {
-                    c.setRequestProperty("Content-Type", contentType);
+                String loc = null;
+                if (code == 301 || code == 302 || code == 303
+                        || code == 307 || code == 308) {
+                    loc = c.getHeaderField("Location");
                 }
-                byte[] out = body.getBytes("UTF-8");
-                c.setFixedLengthStreamingMode(out.length);
-                OutputStream os = c.getOutputStream();
-                os.write(out);
-                os.flush();
-                os.close();
+                if (loc == null || loc.length() == 0) {
+                    String out = readResponse(c);   // 内部已把响应流读完并 close
+                    reusable = true;                // 完整响应：这条连接可以留池复用
+                    return out;
+                }
+
+                /* 先把这个 3xx 的响应体读完并关流，再断开，否则连接不能还池 */
+                try { readResponse(c); } catch (Exception ignored) {}
+                c.disconnect();
+                c = null;
+
+                String next = resolve(curUrl, loc);
+                chain.append(hop == 0 ? "" : " \u2192 ")
+                     .append(code).append(' ').append(next);
+
+                /* hop 从 0 起：hop==MAX_REDIRECTS 表示已经跟满上限、这一跳不再跟。
+                 * 此时收到的 3xx 次数是 hop+1（含最初那一次），文案里据实写清，
+                 * 免得用户看到「超过 5 跳」却数出 6 条记录而对不上。 */
+                if (hop + 1 > MAX_REDIRECTS) {
+                    return "ERR:TooManyRedirects:连转 " + (hop + 1)
+                            + " 次仍未落地（最多跟 " + MAX_REDIRECTS
+                            + " 跳），跳转链：" + chain;
+                }
+                /* 301/302 对 POST 按浏览器惯例降级成 GET；307/308 保持方法与体 */
+                if (code == 303 || ((code == 301 || code == 302)
+                        && !"GET".equalsIgnoreCase(curMethod)
+                        && !"HEAD".equalsIgnoreCase(curMethod))) {
+                    curMethod = "GET";
+                    curBody = null;
+                }
+                /* 关键：跨域以后 Cookie 必须按新域名重取，不能把旧域的带过去 */
+                if (cookieSource != null) {
+                    String nk = cookieSource.cookieFor(next);
+                    curCookie = nk == null ? "" : nk;
+                }
+                curUrl = next;
             }
-            String out = readResponse(c);   // 内部已把响应流读完并 close
-            reusable = true;                // 完整响应：这条连接可以留池复用
-            return out;
         } catch (Exception e) {
-            return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+            return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage()
+                    + (chain.length() > 0 ? "（跳转链：" + chain + "）" : "");
         } finally {
             /* ============ 不要在成功路径上 disconnect ============
              *
@@ -126,6 +162,85 @@ final class Http {
              * （半截响应、超时、reset 的连接不能还给池子）。
              * 这也是 JDK 文档给的标准用法：读了流就别 disconnect。 */
             if (c != null && !reusable) c.disconnect();
+        }
+    }
+
+    /**
+     * 建立一条连接并把请求头/请求体写好。调用方负责读响应、断开。
+     *
+     * 重定向在这里被显式关掉（setInstanceFollowRedirects(false)）：跟跳由
+     * request() 的主循环自己做，这样每一跳都能换 Cookie、也能把跳转链记下来。
+     */
+    private static HttpURLConnection open(String url, String method, String body,
+                                          String cookie, String contentType,
+                                          String referer, String extraHeaders)
+            throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(TIMEOUT);
+        c.setReadTimeout(TIMEOUT);
+        c.setRequestProperty("User-Agent", UA);
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+        c.setRequestProperty("Accept-Encoding", "gzip");
+        c.setInstanceFollowRedirects(false);
+        if (cookie != null && cookie.length() > 0) {
+            c.setRequestProperty("Cookie", cookie);
+        }
+        if (referer != null && referer.length() > 0) {
+            c.setRequestProperty("Referer", referer);
+        }
+        applyExtra(c, extraHeaders);
+
+        String m = (method == null || method.length() == 0)
+                ? (body == null ? "GET" : "POST")
+                : method.toUpperCase(java.util.Locale.ROOT);
+        c.setRequestMethod(m);
+
+        /* ============ 只有真的带体才 setDoOutput ============
+         *
+         * 这是一个曾经把学习通整条抓取链路打死、而且完全不报错的坑：
+         *
+         *   HttpURLConnection 只要调用了 setDoOutput(true)，就会把请求方法
+         *   **静默改成 POST**，哪怕 setRequestMethod("GET") 写在前面也一样。
+         *   实测（JDK17，同一个 URL）：
+         *     setDoOutput(true)  + method=GET → 实际发出 POST → 学习通 405
+         *     不调 setDoOutput    + method=GET → 实际发出 GET  → 学习通 200
+         *
+         *   而 JS 侧调用时传的是空字符串 ''（不是 null），旧代码判 `body != null`
+         *   就成立 → 每一次「GET」请求实际都是 POST → 学习通一律 405。
+         *   现象就是同步说明里只有一句「抓取失败 HTTP 405」，看不出任何线索。
+         *
+         * 所以判据从「body 非 null」改成「这个方法允许带体，且体非空」。
+         * GET / HEAD 一律不带体，也不碰 setDoOutput。 */
+        boolean withBody = body != null
+                && (body.length() > 0 || "POST".equals(m) || "PUT".equals(m))
+                && !"GET".equals(m) && !"HEAD".equals(m);
+        if (withBody) {
+            c.setDoOutput(true);
+            if (contentType != null && contentType.length() > 0) {
+                c.setRequestProperty("Content-Type", contentType);
+            }
+            byte[] out = body.getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(out.length);
+            OutputStream os = c.getOutputStream();
+            os.write(out);
+            os.flush();
+            os.close();
+        }
+        return c;
+    }
+
+    /** 用 base 把 Location 解析成绝对 URL；解析不了就原样返回。 */
+    private static String resolve(String base, String loc) {
+        String l = loc == null ? "" : loc.trim();
+        if (l.length() == 0) return base;
+        try {
+            if (l.indexOf("://") > 0) {
+                return new URL(l).toString();
+            }
+            return new URL(new URL(base), l).toString();
+        } catch (Exception e) {
+            return l;
         }
     }
 

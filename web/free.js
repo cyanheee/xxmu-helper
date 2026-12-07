@@ -37,7 +37,11 @@
  */
 
 const KFREE = (() => {
-  const HOST = 'https://qgjw.xxmu.edu.cn';
+  /* v2.18.0：学校已更名为河南医药大学，教务域名从 qgjw.xxmu.edu.cn 换成
+   * qgjw.hamu.edu.cn（官方通知：旧域名 2026-12-31 后停止解析）。
+   * 2026-12-07 实测旧域 vhost 已被摘、新域应用尚未部署，两条都打不通 ——
+   * 但地址必须写新的，等学校把青果挂上来这条路径就能自动通。 */
+  const HOST = 'https://qgjw.hamu.edu.cn';
   const P_DROP = '/frame/droplist/getDropLists.action';
   const P_MATRIX = '/kbbp/dykb.fjsickkxzcjc_data.jsp';
   const REFERER = HOST + '/kbbp/dykb.fjsickkxzcjc.html?menucode=SB12';
@@ -91,7 +95,11 @@ const KFREE = (() => {
     const body = 'comboBoxName=' + encodeURIComponent(name) +
                  '&paramValue=' + encodeURIComponent(param || '');
     return post(P_DROP, body, REFERER).then(r => {
-      if (r.code !== 200 && r.code !== 0) return { ok: false, err: '教务返回 ' + r.code };
+      if (r.code !== 200 && r.code !== 0) {
+        // v2.18.0：教务整站没部署时给统一说明，不要甩「教务返回 404」
+        if (sysDown(r.code, toUtf8(r.text))) return { ok: false, down: true, err: DOWN_HINT };
+        return { ok: false, err: '教务返回 ' + r.code };
+      }
       const t = toUtf8(r.text).trim();
       if (!t || t.charAt(0) !== '[') {
         return { ok: false, err: looksLikeLogin(t) ? '教务登录已失效，请先去「我的」重新登录' : '教务返回的不是列表' };
@@ -254,6 +262,23 @@ const KFREE = (() => {
     return '';
   }
 
+  /* v2.18.0：教务整站不可用时的判定与说明，与 sync.js 的 sysDown 同一套判据。
+   * 2026-12-07 实测：旧域 qgjw.xxmu.edu.cn 已被学校摘掉 vhost（TCP 直接断），
+   * 新域 qgjw.hamu.edu.cn 的 Tomcat 还在但 webapps 是空的（任何路径 404 + 649B
+   * 的「HTTP状态 404 - 未找到」）。这两种情况都不能再显示成「加载失败」。 */
+  const DOWN_HINT =
+    '学校教务系统正在切换域名：旧域名 qgjw.xxmu.edu.cn 已于 2026 年 12 月停止服务，' +
+    '新域名 qgjw.hamu.edu.cn 还未上线。这不是 App 的问题，等学校恢复后重开本页即可。';
+
+  function sysDown(code, text) {
+    if (code === 404) {
+      const b = String(text || '');
+      if (b.indexOf('HTTP状态 404') >= 0 || b.indexOf('Apache Tomcat') >= 0) return true;
+    }
+    if (code === 502 || code === 503) return true;
+    return false;
+  }
+
   function mxCacheKey() { return ST.campus + '|' + ST.build + '|' + ST.week; }
 
   function loadMatrix(force) {
@@ -268,8 +293,12 @@ const KFREE = (() => {
         const html = r.code === -1 ? '' : toGbk(r.text);
         const rooms = parseMatrix(html);
         if (!rooms.length) {
-          ST.err = (r.code === -1 ? '网络没通（' + (r.err || '超时') + '）' : '') ||
-                   reasonOf(html) || '这栋楼这周没有排课数据';
+          if (sysDown(r.code, html)) {
+            ST.err = DOWN_HINT;
+          } else {
+            ST.err = (r.code === -1 ? '网络没通（' + (r.err || '超时') + '）' : '') ||
+                     reasonOf(html) || '这栋楼这周没有排课数据';
+          }
           ST.rooms = null; ST.at = 0; ST.key = '';
           /* v1.1.97：仅当失败原因是「教务票据失效」才置 authBad，让错误区给出
            * 登录入口；纯「内容看不懂」/网络错误不置位，避免误判成要重登。 */
@@ -660,6 +689,9 @@ const KFREE = (() => {
     matrixBody: matrixBody,
     reasonOf: reasonOf,
     looksReadable: looksReadable,
+    sysDown: sysDown,
+    DOWN_HINT: DOWN_HINT,
+    HOST: HOST,
     state: function () { return ST; }
   };
 })();

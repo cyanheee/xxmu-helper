@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Drawing
 $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $node = 'C:\Program Files\nodejs\node.exe'
 $py = 'C:\Users\Administrator\AppData\Local\Programs\Python\Python311\python.exe'
-$root = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+$root = 'D:\aigc\xxmuhelper\xxmu-app'
 $sketch = $root + '\design\sketch'
 $shots = $sketch + '\shots'
 $W = 1100

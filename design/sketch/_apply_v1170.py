@@ -7,7 +7,7 @@
 import os, sys
 from collections import defaultdict
 
-ROOT = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+ROOT = r'D:\aigc\xxmuhelper\xxmu-app'
 E = []
 def add(f, o, n): E.append((f, o, n))
 
