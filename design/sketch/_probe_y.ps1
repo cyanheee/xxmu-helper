@@ -1,6 +1,6 @@
 param([string]$Path)
 Add-Type -AssemblyName System.Drawing
-$full = [System.IO.Path]::GetFullPath((Join-Path 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app' $Path))
+$full = [System.IO.Path]::GetFullPath((Join-Path 'D:\aigc\xxmuhelper\xxmu-app' $Path))
 $bmp = [System.Drawing.Bitmap]::new($full)
 "size = {0} x {1}" -f $bmp.Width, $bmp.Height
 function MeanY([System.Drawing.Bitmap]$b,[int]$x0,[int]$y0,[int]$w,[int]$h,[string]$name){

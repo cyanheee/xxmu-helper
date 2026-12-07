@@ -5,7 +5,7 @@
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Drawing
 $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-$sketch = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch'
+$sketch = 'D:\aigc\xxmuhelper\xxmu-app\design\sketch'
 $shots = $sketch + '\shots'
 $targetW = 390
 $targetH = 1400
@@ -31,7 +31,7 @@ function Take-Shot([string]$tag, [string]$target) {
   "{0,-22} {1,4}x{2,-4} {3,8} bytes  {4}" -f $tag, $targetW, $targetH, $fi.Length, (Get-FileHash -LiteralPath $pic -Algorithm SHA256).Hash.Substring(0,16)
 }
 
-$u = 'file:///C:/Users/Administrator/Desktop/xxmuhelper/xxmu-app/design/sketch/nova-preview.html'
+$u = 'file:///D:/aigc/xxmuhelper/xxmu-app/design/sketch/nova-preview.html'
 Take-Shot 'nova-light'      ($u + '?full=1')
 Take-Shot 'nova-dark'       ($u + '?full=1&theme=dark')
 Take-Shot 'nova-channel'    ($u + '?full=1&shot=channel')

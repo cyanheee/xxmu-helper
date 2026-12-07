@@ -2,7 +2,7 @@
 # Pure ASCII for Windows PowerShell 5.1. No production file is touched.
 $ErrorActionPreference = 'Continue'
 $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-$sketch = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch'
+$sketch = 'D:\aigc\xxmuhelper\xxmu-app\design\sketch'
 $shots = $sketch + '\shots'
 New-Item -ItemType Directory -Force -Path $shots | Out-Null
 
@@ -18,7 +18,7 @@ function Take-Shot([string]$tag, [string]$target) {
   } else { "{0,-20} FAILED" -f $tag }
 }
 
-$url = 'file:///C:/Users/Administrator/Desktop/xxmuhelper/xxmu-app/design/sketch/console-preview.html'
+$url = 'file:///D:/aigc/xxmuhelper/xxmu-app/design/sketch/console-preview.html'
 Take-Shot 'console-light' $url
 Take-Shot 'console-dark' ($url + '?theme=dark')
 'DONE'

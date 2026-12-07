@@ -3,7 +3,7 @@
 # Uses the real web/app.css plus a standalone mashup-preview.css; web/app.css is untouched.
 $ErrorActionPreference = 'Continue'
 $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-$sketch = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch'
+$sketch = 'D:\aigc\xxmuhelper\xxmu-app\design\sketch'
 $shots = $sketch + '\shots'
 New-Item -ItemType Directory -Force -Path $shots | Out-Null
 
@@ -22,7 +22,7 @@ function Take-Shot([string]$tag, [string]$target) {
   }
 }
 
-$mxUrl = 'file:///C:/Users/Administrator/Desktop/xxmuhelper/xxmu-app/design/sketch/mashup-preview.html'
+$mxUrl = 'file:///D:/aigc/xxmuhelper/xxmu-app/design/sketch/mashup-preview.html'
 Take-Shot 'mashup-light' $mxUrl
 Take-Shot 'mashup-dark' ($mxUrl + '?theme=dark')
 

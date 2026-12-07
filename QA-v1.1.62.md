@@ -2,7 +2,7 @@
 
 日期：2026-11-10　写域：`web/` + `server/` + `android/` + `tools/` + `design/sketch/` + `docs/` + `publish/` + `apk/` + `README.md`
 形态：单 APK 离线 WebView，`web/` 纯静态无框架无构建，aapt2/javac/d8/apksigner 手工打包。
-仓库根：`C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app`
+仓库根：`D:\aigc\xxmuhelper\xxmu-app`
 
 ## 1. 需求与目标演变
 

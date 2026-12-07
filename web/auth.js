@@ -39,9 +39,12 @@ const AUTH = (() => {
    *   说明这个主机是活的，绝不能切 —— 否则服务端一次抖动会让所有人在两个
    *   域名之间来回跳，每个请求都要白等一轮超时。
    *
-   * 一旦探通就记住（liveHost），后续请求只打这一个，不再重复探测。
-   * 不回切：探通了就一直用，哪怕原来那个后来通了 —— 能连上比「用上首选域名」
-   * 重要得多，而且少一次探测就少一份等待。
+   * 一旦探通就记住（liveHost），后续请求优先打这一个，省掉重复探测。
+   * v2.17.0 修正：原来这里写成「只打 liveHost 一个」，一旦它后来网络抖动
+   * （DNS 污染 / 校园网 Timeout），25 秒超时后直接失败，连另一个好端端的入口
+   * 都不试 —— 这正是管理后台「连不上服务器：Timeout」的根因。现在：liveHost
+   * 放第一位，它网络层失败就继续试另一个；全失败时清掉 liveHost 让下次重探。
+   * 服务端 4xx/5xx 不算失效，不换域名（主机是活的，换了只会白等一轮）。
    */
   const HOSTS = ['https://www.xxmuhelper.top', 'https://xxmu-auth.pages.dev'];
   let liveHost = '';
@@ -159,21 +162,32 @@ const AUTH = (() => {
    * 已探通的主机（liveHost）只试一次，不重复探测，省一轮超时。
    */
   function fetchAny(path, method, body, contentType, headers, adminKey) {
-    const order = liveHost ? [liveHost] : HOSTS.slice();
+    /* v2.17.0：liveHost 放首位，但不再「只打它一个」。它网络层失败就继续试
+     * 另一个入口；两个入口全军覆没才清掉 liveHost，让下次请求重新探测。
+     * 服务端 4xx/5xx 不算失效，不换域名。 */
+    const order = liveHost
+      ? [liveHost].concat(HOSTS.filter(h => h !== liveHost))
+      : HOSTS.slice();
     let i = 0;
     let last = 'ERR:NoHost:没有可用入口';
+    let netFails = 0;
 
     const tryOne = () => {
-      if (i >= order.length) return Promise.resolve(last);
+      if (i >= order.length) {
+        /* 所有入口都网络层失败：清掉旧记忆，下次别再死磕这个坏入口。 */
+        if (netFails) liveHost = '';
+        return Promise.resolve(last);
+      }
       const host = order[i++];
       const hdrs = adminKey ? ('x-admin-key: ' + adminKey) : (headers || '');
       return XXMU.net(host + path, method, body, contentType, hdrs, '0').then(raw => {
         if (!isNetFail(raw)) {
           /* 通了（哪怕是 4xx/5xx）—— 这个主机是活的，记住它。 */
-          if (!liveHost) liveHost = host;
+          if (liveHost !== host) liveHost = host;
           return raw;
         }
-        /* 网络层失败才换下一个。这就是「DNS 没通」的表现形式。 */
+        /* 网络层失败才换下一个。这就是「DNS 没通 / Timeout」的表现形式。 */
+        netFails++;
         last = raw;
         return tryOne();
       });

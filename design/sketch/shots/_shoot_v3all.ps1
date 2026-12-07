@@ -1,4 +1,4 @@
-$root='C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+$root='D:\aigc\xxmuhelper\xxmu-app'
 $shoot=$root+'\design\sketch\shoot-nova-one.ps1'
 
 $pages=@(

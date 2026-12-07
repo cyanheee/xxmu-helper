@@ -42,10 +42,19 @@ public class MainActivity extends Activity {
     private static final String K_KB = "schedule_cache.json";
     private static final String K_HW = "homework_cache.json";
 
+    /* v2.18.0：学校 2025 年更名河南医药大学，2026-05-01 起启用 hamu.edu.cn，
+     * 旧域名 xxmu.edu.cn 过渡到 2026-12-31 后停止解析（官方通知 info/1697/27127.htm）。
+     * 2026-12-07 实测：qgjw.xxmu.edu.cn 的 vhost 已被学校摘掉（80/443 都连接被重置），
+     * qgjw.hamu.edu.cn 的 vhost 与 *.hamu.edu.cn 证书已就位，但青果应用还没部署
+     * （Tomcat 9.0.117 对任何路径都回 404 + 545B 的「HTTP状态 404 - 未找到」）。
+     * 地址一律写新域；旧域只保留在「域名判定」里兜底，别让老 Cookie 失效。 */
+    static final String KB_HOST = "https://qgjw.hamu.edu.cn";
+    static final String KB_HOST_LEGACY = "https://qgjw.xxmu.edu.cn";
+
     private static final String KB_URL =
-            "https://qgjw.xxmu.edu.cn/student/wsxk.xskcb_excel10319.jsp?params=";
+            KB_HOST + "/student/wsxk.xskcb_excel10319.jsp?params=";
     private static final String KB_REFERER =
-            "https://qgjw.xxmu.edu.cn/student/xkjg.wdkb.jsp?menucode=S20301";
+            KB_HOST + "/student/xkjg.wdkb.jsp?menucode=S20301";
 
     // ---------------------------------------------------------------- 文件
 
@@ -269,7 +278,7 @@ public class MainActivity extends Activity {
         /** 当前已登录的 Cookie（登录页拿到的），空串表示没登录 */
         @JavascriptInterface
         public String cookies() {
-            String c = CookieManager.getInstance().getCookie("https://qgjw.xxmu.edu.cn");
+            String c = CookieManager.getInstance().getCookie(KB_HOST);
             return c == null ? "" : c;
         }
 
@@ -301,7 +310,7 @@ public class MainActivity extends Activity {
                     // 才是 display:none 的那个 —— 曾经把 #username1 排在前面，
                     // 抓到的一直是「账号」，学号核对从此永久失败（见 v1.1.2）。
                     // 现在真框优先，#username1 只作为别的青果版本的兜底。
-                    openWebActivityGrab("https://qgjw.xxmu.edu.cn/", "登录教务", true,
+                    openWebActivityGrab(KB_HOST + "/", "登录教务", true,
                             "input#username,input[name=username],input#username1");
                 }
             });
@@ -1497,7 +1506,9 @@ public class MainActivity extends Activity {
         String t = given == null ? "" : given.trim();
         if (t.length() > 0) return t;
         String u = url == null ? "" : url.toLowerCase(java.util.Locale.US);
-        if (u.indexOf("qgjw.xxmu.edu.cn") >= 0) return "教务系统";
+        /* v2.18.0：新旧两个教务域名都要认。学校已把教务域名换成 qgjw.hamu.edu.cn，
+         * 但用户手机上可能还留着旧域的 Cookie / 快照，判据不能只认新的。 */
+        if (u.indexOf("qgjw.hamu.edu.cn") >= 0 || u.indexOf("qgjw.xxmu.edu.cn") >= 0) return "教务系统";
         if (u.indexOf("passport2.chaoxing.com") >= 0) return "登录学习通";
         if (u.indexOf("chaoxing.com") >= 0) return "学习通";
         if (u.indexOf("zhihuishu.com") >= 0) return "知到";
@@ -2279,10 +2290,17 @@ public class MainActivity extends Activity {
     /**
      * 带指定站点 Cookie 的后台请求（学习通专用）。
      *
-     * 与 httpFetchAsync 的区别只有两点：
+     * 与 httpFetchAsync 的区别有三点：
      *   1. 从 CookieManager 取 cookieUrl 那个域的 Cookie 塞进请求头
      *   2. 可以指定 Referer（学习通的作业/考试清单接口拿不到 Referer 会返回 3004）
-     * 其余（线程、回调键、超时、gzip）完全复用同一套机制。
+     *   3. 服务端 302 跟跳时，每一跳都按新 URL 重新取 Cookie（v1.1.83）
+     *
+     * 第 3 点是为知到（智慧树）作业清单修的：那座网关在 cookie 缺失/过期时
+     * 会 302 回登录页，而旧实现把 Cookie 头原样搬到新域，新域拿到的是别的域的
+     * Cookie → 又 302 回来，OkHttp 一路追到第 21 跳抛
+     * 「ProtocolException: Too many follow-up requests: 21」，前端只看到 code=-1。
+     * 现在每跳按新 URL 取 Cookie，追跳上限收到 Http.MAX_REDIRECTS，超限时
+     * 错误文本里带着完整跳转链。
      */
     @JavascriptInterface
     public void httpFetchCkAsync(final String key, final String url, final String method,
@@ -2299,9 +2317,21 @@ public class MainActivity extends Activity {
                         String c = CookieManager.getInstance().getCookie(cookieUrl);
                         if (c != null) ck = c;
                     }
+                    final String firstCk = ck;
+                    Http.CookieSource src = new Http.CookieSource() {
+                        public String cookieFor(String u) {
+                            try {
+                                String c = CookieManager.getInstance().getCookie(u);
+                                /* 新域名没有 Cookie 时不要发空串：留用最初那份，
+                                   行为与改动前一致；有就换成新域名的（这才是关键）。 */
+                                if (c != null && c.length() > 0) return c;
+                            } catch (Throwable ignored) {}
+                            return firstCk;
+                        }
+                    };
                     out = Http.request(url,
                             method == null || method.length() == 0 ? "GET" : method,
-                            body, ck, contentType, referer, headers);
+                            body, ck, contentType, referer, headers, src);
                 } catch (Throwable e) {
                     out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
                 }
@@ -2328,7 +2358,7 @@ public class MainActivity extends Activity {
             public void run() {
                 String out;
                 try {
-                    String ck = CookieManager.getInstance().getCookie("https://qgjw.xxmu.edu.cn");
+                    String ck = CookieManager.getInstance().getCookie(KB_HOST);
                     out = Http.request(KB_URL + Uri.encode(b64Params), null,
                             ck == null ? "" : ck, null, KB_REFERER);
                 } catch (Throwable e) {

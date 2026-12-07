@@ -169,7 +169,7 @@ public void openLoginFor(String url, String title, String badHints,
 
 ## 11. Wave 2 由 Lead 串行完成（teammate 不用管）
 
-`node tools/check_web.js` + 全套 `node tools/test_*.js` → `python tools/bump_ver.py 1.1.66 1166`（三处版本一致）→ `python tools/build_apk.py`（同步 android/assets、出包、送桌面 `C:\Users\Administrator\Desktop\xxmuhelper`）→ 无头 Edge 出 **浅色 + 深色各一张 390px 实拍图**逐块核对（纸感/对比度/溢出/白字压白底）→ `python tools/verify_apk.py` → `set_notes.py`/`set_notice.py` 写 notes → `python tools/publish_apk.py`（真发布切 cfg.latest）→ 官网部署同步。
+`node tools/check_web.js` + 全套 `node tools/test_*.js` → `python tools/bump_ver.py 1.1.66 1166`（三处版本一致）→ `python tools/build_apk.py`（同步 android/assets、出包、送桌面 `D:\aigc\xxmuhelper`）→ 无头 Edge 出 **浅色 + 深色各一张 390px 实拍图**逐块核对（纸感/对比度/溢出/白字压白底）→ `python tools/verify_apk.py` → `set_notes.py`/`set_notice.py` 写 notes → `python tools/publish_apk.py`（真发布切 cfg.latest）→ 官网部署同步。
 
 ## 12. 真机待测（回报里必须诚实列出，本机无设备/无活登录态一律不声称已验证）
 

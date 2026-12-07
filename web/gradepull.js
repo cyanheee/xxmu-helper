@@ -17,8 +17,18 @@
 const GRADEPULL = (() => {
   'use strict';
 
-  const BASE = 'https://qgjw.xxmu.edu.cn';
+  /* v2.18.0：学校更名河南医药大学后教务域名换成 qgjw.hamu.edu.cn
+   * （官方通知：旧域名 xxmu.edu.cn 过渡到 2026-12-31 后停止解析）。
+   * 2026-12-07 实测旧域 vhost 已被摘掉、新域 Tomcat 起来但青果未部署，
+   * 地址仍必须写新的，学校恢复后即可自动通。 */
+  const BASE = 'https://qgjw.hamu.edu.cn';
   const REFERER = BASE + '/frame/homes.action';
+
+  /* 教务整站不可用时给用户看的一句话（2026-12-07 实测：旧域 vhost 已被学校摘掉，
+   * 新域 Tomcat 的 webapps 还是空的，两条都打不通）。 */
+  const DOWN_HINT =
+    '学校教务系统正在切换域名：旧域名 qgjw.xxmu.edu.cn 已于 2026 年 12 月停止服务，' +
+    '新域名 qgjw.hamu.edu.cn 还未上线。这不是 App 的问题，等学校恢复后重试即可。';
 
   /* 青果成绩页的候选路径。core/kingo.py 里也是这三条，谁先返回带成绩表的
    * 真 HTML 就用谁；全都不行就把三份诊断一起摆出来，不猜第四个。 */
@@ -240,6 +250,17 @@ const GRADEPULL = (() => {
     return XXMU.netCk(url, 'GET', '', '', '', BASE, REFERER).then((raw) => {
       const r = XXMU.splitResp(raw);
       if (r.code !== 200) {
+        // v2.18.0：教务整站没部署（Tomcat 404 / 反代 502 / 连接被断）用人话说明
+        const down = (code, body) => {
+          if (code === 404) {
+            const b = String(body || '');
+            if (b.indexOf('HTTP状态 404') >= 0 || b.indexOf('Apache Tomcat') >= 0) return true;
+          }
+          return code === 502 || code === 503;
+        };
+        if (down(r.code, r.body) || (r.code === -1 && /IOException|Timeout|UnknownHost|ConnectException/.test(r.body))) {
+          return { path, ok: false, code: r.code, bytes: 0, down: true, why: DOWN_HINT };
+        }
         return { path, ok: false, code: r.code, bytes: 0, why: 'HTTP ' + r.code + '：' + clean(r.body).slice(0, 80) };
       }
       const bytes = r.body.length;

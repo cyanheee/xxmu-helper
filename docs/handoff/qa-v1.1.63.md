@@ -12,7 +12,7 @@
 | SHA-256 | `4f2c61f54133c832314daa1eff4fb62d2faa3846588f42e2df1861056c96474d` |
 | badging | versionCode 1163 / versionName 1.1.63 / package com.xxmu.helper |
 | 签名 | SHA-256 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，与 v1.1.1 一致可覆盖升级 |
-| 送达 | deliver.py 送 `C:\Users\Administrator\Desktop\xxmuhelper`，逐字节校验通过 |
+| 送达 | deliver.py 送 `D:\aigc\xxmuhelper`，逐字节校验通过 |
 | assets | sync_assets 同步 45 个文件，web/ 与 android/assets/ 逐字节一致 |
 
 ## 二、两档 390px 实拍（逐块核对，均通过）

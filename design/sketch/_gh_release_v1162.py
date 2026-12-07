@@ -7,7 +7,7 @@ import os
 import urllib.error
 import urllib.request
 
-ROOT = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+ROOT = r'D:\aigc\xxmuhelper\xxmu-app'
 TOK = open(r'D:\_ghtoken.txt', encoding='utf-8').read().strip()
 REPO = 'cyanheee/xxmu-helper'
 TAG = 'v1.1.62'

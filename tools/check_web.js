@@ -1271,7 +1271,7 @@ console.log('\nv1.1.38 checkpoints（全校空闲教室 / 登录页 / 登录状�
 const free = read('web/free.js');
 has(idx, 'src="free.js"', 'index.html 引了 free.js');
 has(free, 'const KFREE = (() => {', 'free.js 模块包裹');
-has(free, "const HOST = 'https://qgjw.xxmu.edu.cn'", 'free.js 固定教务域名');
+has(free, "const HOST = 'https://qgjw.hamu.edu.cn'", 'free.js 固定教务域名（新域 hamu）');
 has(free, "'/frame/droplist/getDropLists.action'", 'free.js 用 droplist 接口');
 has(free, "'/kbbp/dykb.fjsickkxzcjc_data.jsp'", 'free.js 用 SB12 数据页');
 has(free, 'function parseMatrix', 'free.js 有 parseMatrix');
@@ -2129,7 +2129,7 @@ if (zhs79.indexOf("'zhihuishu.com'") >= 0) fail('v1.1.79 仍把裸域名 zhihuis
 console.log('\nv1.1.80 checkpoints（知到定 B 主线 / 课程列表字段名 / 只读）:');
 const zhs80 = read('web/zhihuishu.js');
 const ap1180 = read('web/app.js');
-has(zhs80, 'v1.1.80', '头注释标出 v1.1.80 定 B 主线');
+has(zhs80, 'v1.1.83', '头注释标出 v1.1.83 重定向环修复');
 has(zhs80, 'function courseIdOf', 'extract_course_id 口径：顶层 courseId=0 下探 courseInfo.courseId');
 has(zhs80, 'result.courseOpenDtos', '课程数据读 result.courseOpenDtos（不再猜 rt.shareCourseList）');
 has(zhs80, 'totalCount', '分页按 result.totalCount');
@@ -2152,6 +2152,59 @@ if (/cas\/login/.test(zhs80)) fail('v1.1.80 仍残留多余的 CAS 换票 GET（
   console.log('  知到定 B 主线离线测试        =', r.status === 0 ? 'PASS' : 'FAIL');
   if (r.status !== 0) fail('知到定 B 主线离线测试未过：' +
     ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-6).join(' | '));
+}
+
+/* ---- v1.1.83：知到作业清单重定向环（宿主受控跟跳 + 前端识别/退 A）----
+ * 真机诊断：课程列表 200 正常解密，作业清单 2 次请求全部 HTTP code=-1，错误只有
+ * 「ProtocolException:Too many follow-up requests: 21」——这是 OkHttp 追到第 21 跳
+ * 抛的，旧实现 setInstanceFollowRedirects(true) 一个 Location 都不外露，所以诊断
+ * 里除了这行什么都没留下。环的成因是跨域 302 时 Cookie 头被原样搬过去。
+ * 本版：Http.java 关掉自动跟随、自己最多跟 5 跳、每跳按新 URL 重取 Cookie、
+ * 超限把跳转链写进错误；前端识别环不重试，整轮全是环时自动退回 A 探针。 */
+console.log('\nv1.1.83 checkpoints（重定向环 / 受控跟跳 / 退 A 兜底）:');
+const zhs83 = read('web/zhihuishu.js');
+const http83 = read('android/src/com/xxmu/helper/Http.java');
+const main83 = read('android/src/com/xxmu/helper/MainActivity.java');
+has(http83, 'MAX_REDIRECTS', 'Http.java 有跟跳上限常量');
+has(http83, 'setInstanceFollowRedirects(false)', 'Http.java 主请求关掉自动跟跳（跟跳自己控制）');
+has(http83, 'interface CookieSource', 'Http.java 有按 URL 取 Cookie 的回调接口');
+has(http83, 'cookieSource.cookieFor', '每一跳按新 URL 重取 Cookie，不跨域照搬');
+has(http83, 'TooManyRedirects', '超限时返回可识别的 TooManyRedirects 错误');
+has(http83, '跳转链：', '错误文本带完整跳转链，诊断能看见从哪跳到哪');
+has(http83, '最多跟 ', '错误文本写明跟跳上限（用户能数出为什么是这几个 302）');
+has(http83, 'private static String resolve', 'Location 相对/绝对 URL 解析独立成方法');
+has(http83, 'private static HttpURLConnection open', '连接构造搬进 open()，请求头/体集中一处');
+has(main83, 'Http.CookieSource', 'MainActivity 把 CookieManager 包成 CookieSource 传下去');
+has(main83, 'cookieFor(String u)', '跨域后按新 URL 从 CookieManager 取 Cookie');
+has(zhs83, 'function isRedirectLoop', '前端识别重定向环痕迹');
+has(zhs83, 'Too many follow-up requests', '前端也认旧宿主的 ProtocolException 文案');
+has(zhs83, '重定向环（不再重试）', '识别到环不重试（重试只是再追 20 跳）');
+has(zhs83, '全部是重定向环', '整轮全是环时进降级分支');
+has(zhs83, '改读作业页快照', '整轮全环自动退回 A 探针读作业页快照');
+/* 反向：主请求路径不许再出现自动跟随；只有下载/上传那两条独立路径可以留。 */
+{
+  const autoFollow = (http83.match(/setInstanceFollowRedirects\(true\)/g) || []).length;
+  console.log('  Http.java 自动跟跳残留处数        =', autoFollow, '（下载/上传路径允许保留）');
+  if (autoFollow > 2) fail('v1.1.83 Http.java 仍有 ' + autoFollow + ' 处自动跟跳（只允许下载路径保留）');
+}
+if (!/hop \+ 1 > MAX_REDIRECTS/.test(http83)) fail('v1.1.83 跟跳上限没落在循环里（防配置了却不用）');
+{
+  const r = require('child_process').spawnSync(process.execPath,
+    [path.join(root, 'tools', 'test_zhihuishu.js')], { encoding: 'utf8' });
+  console.log('  知到重定向环离线测试          =', r.status === 0 ? 'PASS' : 'FAIL');
+  if (r.status !== 0) fail('知到重定向环离线测试未过：' +
+    ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-6).join(' | '));
+}
+/* 真跑一遍 Http.request：起本地服务造 302 环 / 单跳 / 303 / 307 四种现场，
+ * 并用服务端收到的请求轨迹反证「每跳按新 URL 重取 Cookie」。断言再全也只是读文本，
+ * 这一条才是运行时证据。 */
+{
+  const r = require('child_process').spawnSync('python',
+    ['-X', 'utf8', path.join(root, 'tools', 'test_http_redirect.py')],
+    { encoding: 'utf8', cwd: root });
+  console.log('  Http 受控跟跳运行时验证        =', r.status === 0 ? 'PASS' : 'FAIL');
+  if (r.status !== 0) fail('Http 受控跟跳运行时验证未过：' +
+    ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-8).join(' | '));
 }
 
 /* ---- v1.1.81：方案 B 自动刷新 + 雨课堂扫码登录链路修复 ----
@@ -2495,7 +2548,7 @@ console.log('\nv2.6.0 checkpoints（从教务读成绩）:');
   has(gp, 'xscj.stuckcj.jsp', '  gradepull.js 候选 1（stuckcj）');
   has(gp, 'xscj.wdcj.jsp', '  gradepull.js 候选 2（wdcj）');
   has(gp, 'cjcx.xscj.jsp', '  gradepull.js 候选 3（cjcx）');
-  has(gp, "https://qgjw.xxmu.edu.cn", '  gradepull.js 域名与 sync.js 一致');
+  has(gp, "https://qgjw.hamu.edu.cn", '  gradepull.js 域名与 sync.js 一致（新域 hamu）');
 
   /* 文字等级绝不换算：源码里不许出现把「优秀」映射成数字的表。 */
   if (/优秀['"]?\s*[:=]\s*\d/.test(CODE)) fail('v2.6.0 gradepull.js 把文字等级换算成分数了');

@@ -2,7 +2,7 @@
 # 一次性诊断：本机 session 能否复现真机的「框架页活、业务 jsp 全凭证失效」。
 # 用 write 落盘再跑，避开 pwsh here-string 吞掉 python 原始字符串引号的坑。
 import sys, os
-ROOT = "C:/Users/Administrator/Desktop/xxmuhelper/xxmu-app"
+ROOT = "D:/aigc/xxmuhelper/xxmu-app"
 sys.path.insert(0, os.path.join(ROOT, "core"))
 import kingo
 

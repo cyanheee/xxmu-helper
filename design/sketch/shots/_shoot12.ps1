@@ -1,7 +1,7 @@
 # 批量出 12 张 colorfix-* 实拍（六状态 × 浅深）
 # 用法： powershell -NoProfile -ExecutionPolicy Bypass -File design\sketch\shots\_shoot12.ps1
 $ErrorActionPreference = 'Stop'
-$root   = 'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app'
+$root   = 'D:\aigc\xxmuhelper\xxmu-app'
 $script = Join-Path $root 'design\sketch\shoot-nova-one.ps1'
 
 $states = @(

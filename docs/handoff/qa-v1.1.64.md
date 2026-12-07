@@ -7,7 +7,7 @@
 - 成品：`apk/xxmu-helper-v1.1.64.apk` **884603 字节**，SHA-256 `f8f0d535c26ec4ea352c2994b15d12718f00b5075a20929a205eaa7020001d6c`。
 - 版本：versionName `1.1.64` / versionCode `1164`（`android/AndroidManifest.xml`、`web/about.js`、`web/index.html#aboutVer` 三处同源，由 `tools/bump_ver.py` 写入）。
 - 签名：Signer #1 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，与 v1.1.1 一致，可直接覆盖升级。
-- 构建：`python -X utf8 tools/build_apk.py` → assets 同步 45 文件 → aapt2 / javac(11) / d8(105) / zipalign / apksigner → `tools/deliver.py` 送桌面 `C:\Users\Administrator\Desktop\xxmuhelper\` 逐字节校验通过。
+- 构建：`python -X utf8 tools/build_apk.py` → assets 同步 45 文件 → aapt2 / javac(11) / d8(105) / zipalign / apksigner → `tools/deliver.py` 送桌面 `D:\aigc\xxmuhelper\` 逐字节校验通过。
 - 发版说明：`apk/v1.1.64.notes.txt`「教务网绑定更稳了，学号记得更准」，298 字，学生视角，管理员侧功能一字未提，末尾群号 `1097668324`。
 
 ## 二、两档 390px 实拍（逐块核对通过）

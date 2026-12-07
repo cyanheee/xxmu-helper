@@ -4,11 +4,11 @@
 比硬猜 jsp 路径可靠；本机 session 过期，只能从公开首页下手。
 """
 import sys, re, io, os
-ROOT = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\core'
+ROOT = r'D:\aigc\xxmuhelper\xxmu-app\core'
 sys.path.insert(0, ROOT)
 import kingo
 
-OUT = r'C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app\design\sketch\_home.html'
+OUT = r'D:\aigc\xxmuhelper\xxmu-app\design\sketch\_home.html'
 h = kingo.get_gbk('/', '')
 io.open(OUT, 'w', encoding='utf-8').write(h)
 print('HOME_LEN=', len(h), '->', OUT)

@@ -5713,11 +5713,13 @@ function openFreeInEams() {
   }
   // 先进教务首页，用户在菜单里点到「空闲教室」即可，避免猜路径猜错
   /* v1.1.89：顺手把标题带上。老版本 App 没有 openInAppTitled，
-   * 退回 openInApp 也只是标题写「学习通」，功能不受影响。 */
+   * 退回 openInApp 也只是标题写「学习通」，功能不受影响。
+   * v2.18.0：域名换成 qgjw.hamu.edu.cn（学校更名河南医药大学后的新域），
+   * 旧域 qgjw.xxmu.edu.cn 已于 2026-12-07 被学校摘掉 vhost。 */
   if (Host.openInAppTitled) {
-    Host.openInAppTitled('https://qgjw.xxmu.edu.cn/', '教务系统');
+    Host.openInAppTitled('https://qgjw.hamu.edu.cn/', '教务系统');
   } else {
-    Host.openInApp('https://qgjw.xxmu.edu.cn/');
+    Host.openInApp('https://qgjw.hamu.edu.cn/');
   }
 }
 

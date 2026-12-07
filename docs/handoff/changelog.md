@@ -7,6 +7,20 @@
 
 ---
 
+### v2.17.0（2026-11-24）—— 管理后台连不上服务器 Timeout 修复 + 管理口令更换
+
+**触发**：用户 m00836 原话「这个不稳定，能改改吗。管理员口令能改吗，或者只绑定到我这个设备和学号上，20261440105，或者加个密码572833261lnx」。管理后台截图红字「连不上服务器：Timeout:请求超时（口令先留着，稍后再点一次『保存口令并连接』）」。
+
+**一、Timeout 根因与修复（`web/auth.js`）**：
+- 根因是 `fetchAny` 的 `liveHost` 写法：「探通一个入口就只打这一个，不回切」。一旦记住的入口后来 DNS污染/校园网抖动导致 25 秒超时（`Http.java` connect/read TIMEOUT=25000），请求直接失败，连另一个好端端的入口都不试——管理后台每次操作都实时联网验 `x-admin-key`，于是动辄 Timeout。
+- 修复：`liveHost` 放 `order` 第一位但后面 `concat` 其余入口；它网络层失败（`isNetFail`，即 `ERR:` 开头）就自动继续试另一个；两个入口全失败才清掉 `liveHost` 让下次重探。服务端 4xx/5xx 不算失效、不换域名（主机是活的，换了只是白等一轮）。`test_hostfail.js` 新增 [10][11] 两组回归：记住的入口后来 Timeout 必须回退、全 Timeout 必须清记忆，44 项全过。
+
+**二、管理口令更换（服务端 secret，不进分发包）**：
+- 把服务端 `ADMIN_KEY` 重设为孤汩指定的新口令（Cloudflare Worker secret，只存服务端 + 本机 `xxmu_admin_key` pref，绝不写进前端源码或 APK）。`isAdmin`/`/v1/admin/*`/管理员票据 `makeTicket(...,'admin')` 的校验口径不变，服务端仍是唯一权威。
+- 孤汩的学号 `20261440105` 本就在管理员名单（`adm:` KV），「只绑定这台设备和学号」由现有管理员票据（绑 `fp` 设备指纹）+ 管理员学号名单满足，无需新增绑定逻辑。
+
+**三、版本与门禁**：versionCode 21700 / versionName 2.17.0（manifest/about.js/index.html aboutVer 三处）；`test_hostfail.js` 44 项、`check_web.js` 双入口与 saveKey 断言保持；全部门禁 + 包内校验通过后出包。
+
 ### v2.16.0（2026-11-24）—— 名单只认教务登录成功的真学号，手填号一个不记
 
 **触发**：用户 m00218 原话「这里面的2022那个就是我之前说过的无效号码，这种应该不记录进去。应该只记录正确教务网登录成功的学号。而且新手教程是不是也要有所更新，第一次的免责声明应该也要更新。你做吧」。管理后台截图里 `202211` 这种 6 位手填号被记进名单、显示成「待补录·格式异常手填」，用户要求根治。
@@ -1910,7 +1924,7 @@ v1.1.84 的 `hideBroken()` 是内联循环，只在 `onPageFinished` 那一刻�
 
 门禁：`node --check` 三文件全 0；`test_yuketang` 49/49；全套按退出码 **37/0**；`check_web` `[PASS] 静态体检全部通过`（含 v1.1.75 十五锚点）；`verify_apk` `[PASS] 五件套`；`check_notes` 6/6。
 
-出包：`apk\xxmu-helper-v1.1.75.apk` **934010 字节**，`javac (11 个源文件)` / `d8 (121 个 class)`，签名 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，交付目录 `C:\Users\Administrator\Desktop\xxmuhelper\河医大助手-v1.1.75.apk` 逐字节校验通过。
+出包：`apk\xxmu-helper-v1.1.75.apk` **934010 字节**，`javac (11 个源文件)` / `d8 (121 个 class)`，签名 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，交付目录 `D:\aigc\xxmuhelper\河医大助手-v1.1.75.apk` 逐字节校验通过。
 
 两档 390×2400 实拍：light 186714B / dark 187380B（read_image 归一化 sha `3680b865d3e5…` / `910518b40c43…`），逐块看过：区域行「区域 长江(on) 雨课堂 荷塘 黄河」在浅色米黄与深色深棕下都清楚，选中态是实心主色块，无白字压白底、无横向溢出。
 
@@ -3383,7 +3397,7 @@ HOSTS = ['https://www.xxmuhelper.top',      // 首选，好记
 - `apk/xxmu-helper-v1.1.17.apk`：**558650 字节**，SHA-256=`E75CFC7C4AC94DE3B3117B088C65B506973922057F0C5E935C90526F0C95A64B`
   （注意：**和 v1.1.16 字节数完全相同**，只能靠 SHA-256 与包内符号区分 ——
   这是本项目第 N 次出现同字节数不同内容）
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.17.apk` 同 hash
+- 桌面副本 `D:\aigc\河医大助手-v1.1.17.apk` 同 hash
 - **已发布**：线上 `latest=1.1.17/1117/558650`，`url` 指向 pages.dev 的 `/v1/apk`；
   `min=1.1.1/0`（仍未强制）、`enforceMax` 未动
 - `worker.js` 这一版**没有改动**，不需要重新部署；Pages 也不用
@@ -3483,7 +3497,7 @@ HTTPS / Pages custom domain 五步，并明确说卡在哪一环、下一步谁�
 
 - 三处版本号：`versionCode="1116"` / `versionName="1.1.16"` / `APP_VERSION='1.1.16'` / `#aboutVer` v1.1.16
 - `apk/xxmu-helper-v1.1.16.apk`：**558650 字节**，SHA-256=`55DC694743D3745766C9E37DFF23DB6978F3148D1DCB74E5F5E5D9516D1D4A74`
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.16.apk` 同 hash
+- 桌面副本 `D:\aigc\河医大助手-v1.1.16.apk` 同 hash
 - **已发布**（用户本轮明确说「这次做好直接上线新版本」）：线上 `latest=1.1.16/1116/558650`，
   `min=1.1.1/0`（仍未强制）、`enforceVer=true`、`maxDev=3`、`qq=1097668324`；
   `GET /v1/apk` 下载 558650 字节 SHA 一致，`Range` 回 `206` + `x-apk-ver: 1.1.16`
@@ -3585,7 +3599,7 @@ href 不触发混合内容拦截）。
 - 三处版本号：`AndroidManifest.xml` → `versionCode="1115"` / `versionName="1.1.15"`；
   `web/about.js:14` → `'1.1.15'`；`web/index.html` → `v1.1.15`。
 - `apk/xxmu-helper-v1.1.15.apk`：**554554 字节**，SHA-256=`8E5219D61577DC2114C66B98D8D57BB779ECBEFAE51563487C740F66FFA2755A`。
-  桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.15.apk` 同 hash。
+  桌面副本 `D:\aigc\河医大助手-v1.1.15.apk` 同 hash。
 - **这一版当时出包但没发布**，随后 v1.1.16 才发布，所以 **1.1.15 从未上过线**
   （1.1.14 → 1.1.16 直接跳过去了）。历史记录留在这里是因为它解释了一条教训：
   用户说过「不要每次小功能就更新」，而那一轮的指令只有「继续写河医大助手项目」，
@@ -3651,7 +3665,7 @@ card.style.display = 'block';
 **产物**
 
 - `apk/xxmu-helper-v1.1.14.apk`：550377 字节，SHA-256=`27587E2F1AA715DADD046332A6318DFE2AB6BD8BF17512EADA347FF37FD9D4D2`（与 v1.1.13 同尺寸：只改了 HTML 里两块的顺序 + 几行 JS，字节数刚好抵消）。
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.14.apk` 同 hash。
+- 桌面副本 `D:\aigc\河医大助手-v1.1.14.apk` 同 hash。
 - 证书 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799` 未变。
 - 十一套离线测试全 PASS：`check_web`（CJK=4907、mojibake=false）/ `test_parsekb`(38) / `test_disc`(23) / `test_hwstatus`(51) / `test_license`(45) / `test_downprogress`(17) / `test_edgecache`(22) / `test_api_contract`(14) / `test_grab`(6+8) / `test_http_range`(5) / `verify_apk`（五件套，badging 1114/1.1.14）。
 - **v1.1.14 只改前端**，`worker.js` 与 Pages 都没动，不需要重新部署。
@@ -3716,7 +3730,7 @@ const cRe = /<div(?=[^>]*padding-bottom:\s*5px)(?=[^>]*clear:\s*both)[^>]*>\s*<f
 
 - 三处版本号：`android/AndroidManifest.xml` → `versionCode="1113"` / `versionName="1.1.13"`；`web/about.js:14` → `'1.1.13'`；`web/index.html` → `v1.1.13`。
 - `apk/xxmu-helper-v1.1.13.apk`：**550377 字节**，SHA-256=`56053CC1E7D19B7AD3FD9238C2B0C9702341EDF5CEBDBDCB92AA6D1E4ED15703`。
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.13.apk` 同 hash。
+- 桌面副本 `D:\aigc\河医大助手-v1.1.13.apk` 同 hash。
 - 证书 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799` 未变，可覆盖升级。
 - 十一套离线测试全 PASS：`check_web` / `test_parsekb`(38) / `test_disc`(23) / `test_hwstatus`(51) / `test_license`(45) / `test_downprogress`(17) / `test_edgecache`(22) / `test_api_contract`(14) / `test_grab`(6+8) / `test_http_range`(5) / `verify_apk`（五件套，badging 1113/1.1.13）。
 - 线上已发布：`/v1/config` → `latest=1.1.13 / code 1113 / size 550377 / sha 56053cc1…5703`；`min=1.1.1 / code 0`（继续压着不抬）；`/v1/apk` `-r 0-99` → `HTTP/1.1 206` + `Content-Range: bytes 0-99/550377` + `x-apk-ver: 1.1.13`。
@@ -3768,7 +3782,7 @@ TypeError: AUTH.Admin.key is not a function
 
 **产物**
 
-`apk/xxmu-helper-v1.1.12.apk` 546281 字节，SHA-256 `71d153ad2acb0001841b016cd544c9323098689db681433c8dcc7581b853dec2`；桌面 `C:\Users\Administrator\Desktop\河医大助手-v1.1.12.apk` 同 hash；证书 `0e684845…7799` 未变。`check_web.js` 与 `verify_apk.py` 全 PASS。线上 `latest=1.1.12 / code 1112 / 546281`，`/v1/apk` Range 206 + `x-apk-ver: 1.1.12`。
+`apk/xxmu-helper-v1.1.12.apk` 546281 字节，SHA-256 `71d153ad2acb0001841b016cd544c9323098689db681433c8dcc7581b853dec2`；桌面 `D:\aigc\河医大助手-v1.1.12.apk` 同 hash；证书 `0e684845…7799` 未变。`check_web.js` 与 `verify_apk.py` 全 PASS。线上 `latest=1.1.12 / code 1112 / 546281`，`/v1/apk` Range 206 + `x-apk-ver: 1.1.12`。
 
 **待真机验证**
 
@@ -3844,7 +3858,7 @@ pref 抛异常当没看过 / 无 Host 走 localStorage。
 
 - `apk/xxmu-helper-v1.1.11.apk`：**546281 字节**，
   SHA-256 `7374B0A4A8EB2E4D7E03C6AC48EA9D0836E4A534C07D6F2B835AD9C98D7312FC`。
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.11.apk` 同 hash。
+- 桌面副本 `D:\aigc\河医大助手-v1.1.11.apk` 同 hash。
 - 八套离线测试全 PASS：`check_web.js` / `test_disc.js`(23) / `test_hwstatus.js`(51) /
   `test_license.js`(45) / `test_downprogress.js`(17) / `test_edgecache.js`(22) /
   `test_api_contract.js`(14) / `test_grab.cmd`(6+8) / `test_http_range.py`(5) / `verify_apk.py`(五件套)。
@@ -3942,7 +3956,7 @@ pref 抛异常当没看过 / 无 Host 走 localStorage。
   `web/about.js` `APP_VERSION='1.1.10'`；`web/index.html` `aboutVer` → `v1.1.10`。
 - `apk/xxmu-helper-v1.1.10.apk`：**538029 字节**，
   SHA-256=`ceef8708bc6576a440687a23d8c812d91c6b35950d75a7527b3d442973614d36`。
-- 桌面副本 `C:\Users\Administrator\Desktop\河医大助手-v1.1.10.apk` 同 hash。
+- 桌面副本 `D:\aigc\河医大助手-v1.1.10.apk` 同 hash。
 - `worker.js` 106935 字节，`modified_on = 2026-11-03T22:26:10.877592Z`。
 - 七套离线测试全 PASS：`check_web.js`（新增 v1.1.10 六条）/ `test_edgecache.js`
   （22 项）/ `test_hwstatus.js`（51）/ `test_license.js`（45）/

@@ -2,7 +2,7 @@
 
 日期：2026-11-10　写域：`web/` + `design/sketch/` + `tools/` + `server/pages/dist/` + `apk/` + `android/`
 形态：单 APK 离线 WebView，`web/` 纯静态无框架无构建，aapt2/javac/d8/apksigner 手工打包。
-仓库根：`C:\Users\Administrator\Desktop\xxmuhelper\xxmu-app`
+仓库根：`D:\aigc\xxmuhelper\xxmu-app`
 
 ## 1. 两轮需求与目标演变
 
@@ -93,7 +93,7 @@ EGTEST_JSON:{"ok":true,"stageOn":true,"en":"Never skip leg day at the timetable!
 | JS 门禁（35 个 `check_`/`test_`） | **PASS=35 FAIL=0**：check_notes / check_nova_shots / check_site_skin / check_skin / check_tutorial / check_web / test_apk_cache / test_cfg / test_nova_fixture / test_nova_fx / test_nova_material / test_nova_organs / test_nova_skin / test_update_timing / test_theme / test_water 等全 ok |
 | Python 门禁（6 个） | 全 exit=0：check_domain（www.xxmuhelper.top active）/ test_http_range（分段下载全过）/ verify_apk（五件套全过）/ verify_copyright（61 页软著文档）/ verify_doc（18 页说明书）/ verify_doc_pages（封面单页） |
 | `tools/build_apk.py` | OK：`assets 已同步 (45 个文件)` → aapt2 → javac(11) → d8(105 class) → zipalign → apksigner sign |
-| 成品 | `apk/xxmu-helper-v1.1.61.apk` **868219 字节** SHA-256 前 12 `816493f093b7…`；`STATE.md` 6815 字节 `76b95a47fee9…` 已送达 `C:\Users\Administrator\Desktop\xxmuhelper` 并逐字节校验 |
+| 成品 | `apk/xxmu-helper-v1.1.61.apk` **868219 字节** SHA-256 前 12 `816493f093b7…`；`STATE.md` 6815 字节 `76b95a47fee9…` 已送达 `D:\aigc\xxmuhelper` 并逐字节校验 |
 | 签名 | `apksigner verify` 证书 SHA-256 `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`（DN: CN=XXMU Helper, OU=Dev, O=XXMU, L=Xinxiang, ST=Henan, C=CN）—— **与 v1.1.60 同签名，可覆盖升级** |
 | web ↔ android/assets | check_web.js 全量逐字节比对 PASS（45/45 齐，含 nova-ink.css / nova-easter.js / nova-easter.css） |
 

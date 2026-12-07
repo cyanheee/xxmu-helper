@@ -10,7 +10,14 @@
  */
 
 const XXMU = (() => {
-  const HOST = 'https://qgjw.xxmu.edu.cn';
+  /* v2.18.0：学校 2025 年更名河南医药大学，2026-05-01 起启用 hamu.edu.cn，
+   * 旧域名 xxmu.edu.cn 过渡期至 2026-12-31 后停止解析（官方通知 info/1697/27127.htm）。
+   * 2026-12-07 实测：qgjw.xxmu.edu.cn 的 vhost 已被学校摘掉（80/443 均连接被重置），
+   * qgjw.hamu.edu.cn 的 vhost 与 *.hamu.edu.cn 证书已就位但青果应用还没部署
+   * （Tomcat 9.0.117 对任何路径都回 404/649B）。所以这里一律用新域名，
+   * 旧域名只作为「诊断时回退探测」的候选，不再作为默认入口。 */
+  const HOST = 'https://qgjw.hamu.edu.cn';
+  const HOST_LEGACY = 'https://qgjw.xxmu.edu.cn';
   const KB_PATH = '/student/wsxk.xskcb_excel10319.jsp?params=';
   const TERM_KEY = 'xxmu_term';       // 形如 2026-2027-1
   const USER_KEY = 'xxmu_user';
@@ -115,6 +122,11 @@ const XXMU = (() => {
       const done = (raw) => {
         const r = splitResp(raw);
         if (r.code !== 200) {
+          // v2.18.0：先认「教务整站没部署」，给一句人话，而不是甩 HTTP 码
+          if (sysDown(r.code, r.body)) {
+            resolve({ ok: false, code: r.code, down: true, error: DOWN_HINT });
+            return;
+          }
           resolve({ ok: false, code: r.code, error: '课表请求失败（HTTP ' + r.code + '）' + r.body.slice(0, 120) });
           return;
         }
@@ -490,11 +502,49 @@ const XXMU = (() => {
 
   /* ---------------- 对外 ---------------- */
 
+  /* ---------- v2.18.0：教务系统「没部署」的识别 ----------
+   *
+   * 2026-12-07 实测的两种情况，都要能被认出来，而不是让用户对着白页猜：
+   *
+   * ① 旧域名 qgjw.xxmu.edu.cn：vhost 已被学校摘掉，TCP 层直接 RST。
+   *    在 Http.java 那边表现为 "ERR:IOException:..."（不是 HTTP 码）。
+   * ② 新域名 qgjw.hamu.edu.cn：vhost 与证书都在，但背后 Tomcat 9.0.117 的
+   *    webapps 是空的，任何路径都回 404 + 649 字节的
+   *    `<title>HTTP状态 404 - 未找到</title>`。
+   *
+   * 判据刻意写得很窄：只有「404 且正文是 Tomcat 默认页」或「网络层直接断」
+   * 才算系统没部署。教务正常的 404（比如某个报表页参数过期）正文是青果自己的
+   * 页面，不含 Tomcat 那段字样，不会被误判。
+   */
+  function sysDown(code, body) {
+    if (code === -1) {
+      const b = String(body || '');
+      // 连接被重置 / 超时 / 域名解析失败 —— 都属于「这台机器上没有这个站点」
+      if (b.indexOf('IOException') >= 0 || b.indexOf('Timeout') >= 0 ||
+          b.indexOf('UnknownHost') >= 0 || b.indexOf('ConnectException') >= 0) {
+        return true;
+      }
+      return false;
+    }
+    if (code === 404) {
+      const b = String(body || '');
+      if (b.indexOf('HTTP状态 404') >= 0 || b.indexOf('Apache Tomcat') >= 0) return true;
+    }
+    if (code === 502 || code === 503) return true;   // 反代后端不可达
+    return false;
+  }
+
+  /** 给用户看的说明（教务整站不可用时） */
+  const DOWN_HINT =
+    '学校教务系统正在切换域名：旧域名 qgjw.xxmu.edu.cn 已于 2026 年 12 月停止服务，' +
+    '新域名 qgjw.hamu.edu.cn 还未上线。这不是 App 的问题，等学校恢复后重开本页即可。';
+
   return {
     hasHost, guessTerm, currentTerm, setTerm,
     fetchScheduleHtml, parseKb, parseWeeks, normalize, buildSchedule,
     splitResp, decodeAuto, kbExpired, pref, toast, b64, net, netCk,
-    diag, diagReset,
+    diag, diagReset, sysDown, DOWN_HINT,
+    HOST, HOST_LEGACY,
     TERM_KEY, USER_KEY,
   };
 })();

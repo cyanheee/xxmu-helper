@@ -668,10 +668,10 @@
       表现是服务端回「没有合法学号」，看起来像接口坏了。
       **任何带双引号的 JSON 都先 `[IO.File]::WriteAllText` 落成无 BOM 文件，
       再 `--data-binary "@文件"`。**
-- [x] **交付落点只有一处：`C:\Users\Administrator\Desktop\xxmuhelper\`**（v1.1.22，用户点名要求）。
+- [x] **交付落点只有一处：`D:\aigc\xxmuhelper\`**（v1.1.22，用户点名要求）。
       来由：用户报过「我咋没看见出包在哪」，根因是**「桌面」有两个** ——
       `D:\dsh\DSH Desktop` 是 DSH 工作目录、名字带 Desktop 但它不是桌面；
-      资源管理器里的桌面是 `C:\Users\Administrator\Desktop`。
+      资源管理器里的桌面是 `D:\aigc`。
       我一直在往错的那个放，还在真桌面散着 17 个 APK。
       现在：项目本体 `xxmuhelper\xxmu-app\`，最新包与状态文档放文件夹根，
       历史包进 `xxmuhelper\旧版本\`，参考目录 `_hyt`/`_pg` 也一并搬进来。
