@@ -89,9 +89,7 @@ Timetable · Assignment countdown · Free classrooms · Water dispenser · Campu
 
 **空教室**
 
-按你课表里出现过的教室，算出某天某几节哪间空着。也可以反过来找「整周都空」的自习位置。
-
-**局限要说清**：只能看到你自己课表里出现过的教室（一般十几间），看不到别的班的安排，所以结果仅供参考。
+数据来自教务系统的空闲节次表（青果 SB12）：选校区、教学楼、周次、星期，可以按整段（上午/下午/晚上/全天）列出全空的教室，也可以「按节看全楼」——每一节课一行，把这一节整栋楼哪间空、哪间有课、哪间教务没给数据都摊开；在课表页直接点某一格空白，就能跳到这一天这一节的空教室并高亮那一节。想单看一间教室，就点它（或课表页底部「选教室看课表」），看这一周七天每节的课表，算出这周空多少节、今天全天哪些节空着。课程详情里也有「这节哪些教室空」和「这间教室一周课表」。教务没给的格子显示「无数据」，不冒充空教室。
 
 **饮水机**
 
@@ -283,9 +281,7 @@ Status handling is the most important part here: the platform returns many diffe
 
 **Free classrooms**
 
-Uses the set of classrooms that appear in *your* timetable to work out which rooms are free on a given day and period. It can also find "free all week" study spots.
-
-**The limitation is stated clearly**: it only sees classrooms from your own timetable (usually a dozen or so), not other classes' schedules, so the result is a reference only.
+Data comes from the school's real free-period table (Qingguo SB12): pick campus, building, week and weekday, and list rooms that are free for the whole segment (morning/afternoon/evening/full day), or switch to "period by period for the whole building" — one row per period showing which rooms are free, in use, or have no data from the school. Tap an empty cell in your timetable to jump straight to that day and period (that period is highlighted). Tap any room (or use "pick a room" at the bottom of the timetable page) to see that room's whole week period by period, with how many periods are free this week and which periods today are free. A course's detail sheet also has "which rooms are free this period" and "this room's week". Cells the school has no data for are marked as such, never shown as free.
 
 **Water dispenser**
 
