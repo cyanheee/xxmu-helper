@@ -7,6 +7,27 @@
 
 ---
 
+### v2.23.1（2026-12-16）—— 空闲教室：课表点节看空教室 + 选教室看一周 + 学习通重新登录入口（**已上线 2.23.1 / 22310**）
+
+**触发**：孤汩「学习通登录页没有了。没法重新登陆失效以后。然后空教室的查询功能还是不够人性化。可以仿照一下喜鹊，在课表页点击某一节，然后看空闲教室。或者选一个教室，看这个教室当周课表」。
+
+**一、学习通登录失效后重新登录（chaoxing.js / app.js / index.html）**：
+- 根因：CX.loggedIn() 只看 Host.hasCookieFor(mooc1.chaoxing.com)（cookie 串长度 ≥20），过期也判「已登录」→ CxUI.paint() 把 #btnCxLogin 藏死；sync 撞 needLogin 还提示「点下面的按钮重新登录」，可按钮根本不在。
+- 修法：chaoxing.js 加 K_DEAD='xxmu_cx_dead' 失效标记（markDead/isDead；sync 里 needLogin 的四个分支统一走 failLogin() 写标记并返回 needLogin；成功 sync / logout / __onCxDone 清标记；导出 markAlive、K_DEAD）；loggedIn() 先看 isDead；index.html 加 #btnCxRelogin「重新登录学习通」，CxUI.paint() 始终 show('btnCxRelogin')、init 绑 login；CxUI.sync 撞 needLogin 且非 silent 时 toast + 直接 login() 打开登录页。
+
+**二、空教室仿喜鹊两入口（app.js / free.js / app.css / index.html）**：
+- 课表页点空白格 → KFREE.openAt(d,p)：设 ST.day/ST.week/ST.view='grid'/ST.focusP，paintGrid 给匹配节加 .free-prow.focus + scrollIntoView；课程块 box.onclick 传 {_day,_week}，openSheet 里加「这节哪些教室空」「这间教室一周课表」两个按钮。
+- 新增「选教室看一周」：free.js 加 ST.prevView / openPicker() / paintPicker（view='pick'，room-card.pick-room 按钮列表）/ showRoom(name) 导出为 openRoom（先设 view='room' 再 open） / ST.room 返回按 ST.prevView；viewBar 三项 整段空教室 / 按节看全楼 / 选教室看一周；index.html kb-tools 加 #roomEntry「选教室看课表」。
+- CSS：.free-prow.focus / button.pick-room 复位 / #grid .cell{cursor:pointer}。
+- 门禁：check_web.js 加 v2.23.1 断言（openAt/openPicker/paintPicker/roomEntry/btnCxRelogin/K_DEAD/markDead；has(app,...) 用 getElementById('roomEntry')）；tutorial-contract version 14→15、freeroom since→2.23.1、TUT_CONTENT_VER 15、tut 课表页 since 2.23.1 并加一句点格子/选教室；_shot_freetool.js 第4参数加 pick/focus 并打印 focus/pickroom；出图核对 nova/classic 浅色。
+
+**三、上线（2026-12-16 孤汩说「上线吧」）**：
+- 官网 #fresh 换成本版三卡 + 文案（server/pages/dist/index.html），_worker.js BUILD → v2.23.1-kfree，README 中英版本段/徽章更新；check_site_skin 47/0。
+- Pages 部署（两次，最终 https://30b3f200.xxmu-auth.pages.dev）→ release_all.py v2.23.1（KV blob/meta/cfg.latest 切 2.23.1 / 22310；65s 缓存后 /v1/config 实测 2.23.1、/v1/apk 1131127 字节）→ git commit 1ec9b00 release: v2.23.1 → push → GitHub Release v2.23.1 附件 1131127 字节。
+- 双入口验收：www.xxmuhelper.top 与 xxmu-auth.pages.dev 的 /v1/config 均 2.23.1/22310/1131127/3e254f4e…；两入口 /v1/apk 下载 SHA-256 均 3e254f4eebcadf4eddc63f5eb69ffd380c135851e2bbb29ebcd41ce54475f531；官网首页已含 v2.23.1 文案。
+- 注：scripts 的 scan_secrets.py 输出 WARN（149 处提示值，历史文件），不阻断；STATE.md 刷新后另 commit 3c3c65a。
+
+---
 ### v2.17.0（2026-11-24）—— 管理后台连不上服务器 Timeout 修复 + 管理口令更换
 
 **触发**：用户 m00836 原话「这个不稳定，能改改吗。管理员口令能改吗，或者只绑定到我这个设备和学号上，20261440105，或者加个密码572833261lnx」。管理后台截图红字「连不上服务器：Timeout:请求超时（口令先留着，稍后再点一次『保存口令并连接』）」。
