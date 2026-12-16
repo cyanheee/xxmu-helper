@@ -926,15 +926,46 @@ public class MainActivity extends Activity {
                         it.putExtra(WebActivity.EXTRA_TITLE, title);
                         it.putExtra(WebActivity.EXTRA_DETECT_LOGIN, detect);
                         // 学习通的登录判据和教务完全不同
-                        it.putExtra(WebActivity.EXTRA_BAD_HINTS, "passport2.chaoxing.com||/login");
+                        /* v2.22.4：OK_HINTS 去掉 i.chaoxing.com —— 那是学习通登录页
+                         * 常驻的域，页面一加载就误命中 okHint，被当成「登录成功」立刻弹回，
+                         * 于是用户以为登上了、同步却报登录失效。只留真正的业务路径。 */
+                        it.putExtra(WebActivity.EXTRA_BAD_HINTS, "passport2.chaoxing.com");
                         it.putExtra(WebActivity.EXTRA_OK_HINTS,
-                                "mooc1.chaoxing.com||i.chaoxing.com||/visit/||/mycourse/");
+                                "mooc1.chaoxing.com||/visit/||/mycourse/");
                         // 只在真去登录时读账号；别的页面（如胖乖付款页）传的
                         // detect=false，没有输入框可读，给了选择器也只是空跑。
                         if (detect) it.putExtra(WebActivity.EXTRA_GRAB, "input#phone,input#uname");
                         startActivityForResult(it, REQ_CX);
                     } catch (Throwable e) {
                         showToast("无法打开页面：" + e.getClass().getSimpleName());
+                    }
+                }
+            });
+        }
+
+        /** v2.22.6：打开快递100 官方查件页，让用户输手机号+验证码看该号下全部包裹。
+         *
+         * 为什么内嵌 WebView 而不是外部浏览器：手机号查件要收短信验证码并维持登录态，
+         * 内嵌 WebView 同一会话能留住 Cookie，查完回到 App 连续。
+         *
+         * 关键：绝不能带学习通的 OK_HINTS/BAD_HINTS/GRAB —— 那些是 openWebFor 里写死的，
+         * 会把快递100 页误判成学习通登录（detect=false 也不传 GRAB，但 hints 仍会带）。
+         * 所以单独开一个只传 URL+标题、detect=false 的干净入口。 */
+        @JavascriptInterface
+        public void openKuaidi100(final String phone) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        android.content.Intent it = new android.content.Intent(
+                                MainActivity.this, WebActivity.class);
+                        it.putExtra(WebActivity.EXTRA_URL, "https://m.kuaidi100.com/app/?coname=xxmuhelper");
+                        it.putExtra(WebActivity.EXTRA_TITLE, "手机号查快递");
+                        it.putExtra(WebActivity.EXTRA_DETECT_LOGIN, false);
+                        it.putExtra(WebActivity.EXTRA_OK_HINTS, "");
+                        it.putExtra(WebActivity.EXTRA_BAD_HINTS, "");
+                        startActivityForResult(it, REQ_CX);
+                    } catch (Throwable e) {
+                        showToast("打不开查件页：" + e.getClass().getSimpleName());
                     }
                 }
             });
@@ -978,6 +1009,115 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        /** v2.19.0：快递身份码模式。在官方域（菜鸟/拼多多/京东）打开 WebView，
+         *  注入只读采集脚本，用户按「完成」后把身份码/手机号/待取包裹回传前端。
+         *  登录态由 WebView 的 CookieManager 保留，只读官方已显示的码，不造数据。 */
+        @JavascriptInterface
+        public void openKdFor(final String url, final String title, final String mode,
+                              final String cbName) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        pendingKdCb = cbName;
+                        android.content.Intent it = new android.content.Intent(
+                                MainActivity.this, WebActivity.class);
+                        it.putExtra(WebActivity.EXTRA_URL, url);
+                        it.putExtra(WebActivity.EXTRA_TITLE, title);
+                        it.putExtra(WebActivity.EXTRA_KD_MODE, mode);
+                        startActivityForResult(it, REQ_KD);
+                    } catch (Throwable e) {
+                        showToast("无法打开页面：" + e.getClass().getSimpleName());
+                    }
+                }
+            });
+        }
+
+        /* v2.20.3：拼多多身份码「用 App 看码」兜底。
+         * 为什么要有这个：H5 里用短信验证码登录会被拼多多判成「其他设备登录」，
+         * 顶掉用户手机上拼多多 App 的登录态；而身份码 10 分钟一刷、anti-content
+         * 签名只在官方 App 里稳定。最稳的路就是不碰登录，直接用官方 deeplink
+         * 唤起拼多多 App 的身份码页 —— 用户在 App 里看当前码给驿站扫，零顶号、零循环。
+         * deeplink 优先（直达身份码页），失败再退回按包名拉起 App 启动页。 */
+        @JavascriptInterface
+        public boolean openPddApp() {
+            /* v2.22.0：多组 deeplink 依次试——官方身份码页路径不止一个，
+             * 老版本只试 identificationCode，真机上不落地时直接跳 fallback 启动页。 */
+            final String[] deeplinks = {
+                    "pinduoduo://com.xunmeng.pinduoduo/mdkd/identificationCode",
+                    "pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ID_CODE",
+                    "pinduoduo://com.xunmeng.pinduoduo/mdkd/package",
+                    "pinduoduo://com.xunmeng.pinduoduo/"
+            };
+            for (String dl : deeplinks) {
+                try {
+                    android.content.Intent i = new android.content.Intent(
+                            android.content.Intent.ACTION_VIEW, android.net.Uri.parse(dl));
+                    i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return true;
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                android.content.Intent i = getPackageManager()
+                        .getLaunchIntentForPackage("com.xunmeng.pinduoduo");
+                if (i == null) return false;
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            } catch (Throwable e) {
+                return false;
+            }
+        }
+
+        /* v2.22.1：「去官方 App 看待取快递」——按平台打开对应 App。
+         * 官方待取包裹只在各 App 自己的登录态下渲染：H5 网页读不到，还会顶号。
+         * 所以待取快递的正路是跳官方 App，让用户当场看到真实包裹。
+         * deeplink 优先（尽量直达待取包裹页），失败再按包名拉起启动页。 */
+        @JavascriptInterface
+        public boolean openKdApp(final String kind) {
+            String[] deeplinks;
+            String pkg;
+            if ("tb".equals(kind)) {
+                deeplinks = new String[]{"taobao://", "taobao://main"};
+                pkg = "com.taobao.taobao";
+            } else if ("pdd".equals(kind)) {
+                /* 拼多多「待取快递」= 取快递 tab（mdkd/package 不带 tab 或 tab=ACCOUNT）。
+                 * 注意这跟身份码页（identificationCode）不是同一个 tab——用户说的
+                 * 「我有快递却显示不到」就是被身份码页挡住了，必须开取快递页。 */
+                deeplinks = new String[]{
+                        "pinduoduo://com.xunmeng.pinduoduo/mdkd/package",
+                        "pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ACCOUNT",
+                        "pinduoduo://com.xunmeng.pinduoduo/"
+                };
+                pkg = "com.xunmeng.pinduoduo";
+            } else if ("jd".equals(kind)) {
+                deeplinks = new String[]{"openapp.jdmobile://"};
+                pkg = "com.jingdong.app.mall";
+            } else {
+                return false;
+            }
+            for (String dl : deeplinks) {
+                try {
+                    android.content.Intent i = new android.content.Intent(
+                            android.content.Intent.ACTION_VIEW, android.net.Uri.parse(dl));
+                    i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return true;
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                android.content.Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (i == null) return false;
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return true;
+            } catch (Throwable e) {
+                return false;
+            }
         }
 
         /** v1.1.71：打开「双探」教务视图。用户进「课程考试 → 考试安排表」，
@@ -1381,6 +1521,55 @@ public class MainActivity extends Activity {
             }
         }
 
+        /* v2.22.2：取件短信聚合——在助手里一次看到所有平台的待取快递。
+         * 网页读拼多多/淘宝/京东包裹是死胡同（登录态私有 + anti-content 签名 +
+         * 顶号），而取件短信必达、含取件码/驿站/快递公司、与登录态无关。
+         * 只读收件箱、只取取件类短信（PickupSmsParser 严格过滤），不上传。 */
+        @JavascriptInterface
+        public String readPickupSms() {
+            final String PERM = "android.permission.READ_SMS";
+            try {
+                if (checkSelfPermission(PERM)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{PERM}, 3002);
+                    return "{\"needPerm\":true}";
+                }
+            } catch (Throwable e) {
+                return "{\"error\":" + org.json.JSONObject.quote(String.valueOf(e)) + "}";
+            }
+            return readPickupSmsJson(MainActivity.this);
+        }
+
+        /* v2.22.5：按快递单号查实时物流轨迹（快递100 公开接口，无需 Key）。
+         * 用户粘贴一次完整单号 → 拿到快递公司编码 → 查全链路轨迹并记住，
+         * 之后进快递页自动刷新。查询在后台线程做，避免卡住 JS 线程。 */
+        @JavascriptInterface
+        public void queryExpress(final String key, final String num,
+                                 final String comCode, final String phone) {
+            new Thread(new Runnable() {
+                public void run() {
+                    String out;
+                    try {
+                        out = KdExpress.query(num, comCode, phone);
+                    } catch (Throwable e) {
+                        out = "{\"ok\":false,\"why\":\"查询出错：" + String.valueOf(e) + "\"}";
+                    }
+                    final String payload = out;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (web == null) return;
+                            try {
+                                web.evaluateJavascript(
+                                        "window.__onKdTrace&&window.__onKdTrace("
+                                        + org.json.JSONObject.quote(key) + ","
+                                        + payload + ")", null);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+            }).start();
+        }
+
         /** v1.1.41：「试一下」——不挂闹钟，立刻出一条当前方式的提醒。
          *  用户能当场比出响铃/静默/短信哪档合意，不用改手机时间等真闹钟。 */
         @JavascriptInterface
@@ -1480,6 +1669,7 @@ public class MainActivity extends Activity {
     private static final int REQ_SRC = 1009;  // v1.1.66 多平台来源通用登录（openLoginFor）
     private static final int REQ_FIND = 1010; // v1.1.68 喜鹊考试安排：WebView 辅助发现
     private static final int REQ_PROBE = 1011; // v1.1.71 喜鹊考试双探：拦检索请求 + 钩导出下载
+    private static final int REQ_KD = 1012;   // v2.19.0 快递身份码：官方域投影只读回传
 
     /** v1.1.66：REQ_SRC 登录结果要回跳的 JS 全局回调名（window[cb](ok,acct)）。
      *  由 openLoginFor 存下，结果在 onActivityResult 的 REQ_SRC 分支消费后清空。 */
@@ -1488,6 +1678,8 @@ public class MainActivity extends Activity {
     private String pendingFindCb = "";
     /** v1.1.71：openProbeFor 的 JS 回跳名（window[cb](jsonText)），REQ_PROBE 消费后清空。 */
     private String pendingProbeCb = "";
+    /** v2.19.0：openKdFor 的 JS 回跳名（window[cb](jsonText)），REQ_KD 消费后清空。 */
+    private String pendingKdCb = "";
 
     /**
      * 用独立 Activity 打开网页。
@@ -1629,6 +1821,19 @@ public class MainActivity extends Activity {
             String cb = pendingProbeCb;
             pendingProbeCb = "";
             notifyFindDone(payload, cb);
+        } else if (req == REQ_KD) {
+            // v2.19.0：快递身份码视图关掉，把只读采集到的身份码/手机号/包裹交回前端。
+            CookieManager.getInstance().flush();
+            String payload = "null";
+            try {
+                if (res == RESULT_OK && data != null) {
+                    String s = data.getStringExtra(WebActivity.EXTRA_RESULT);
+                    if (s != null && s.length() > 4) payload = s;
+                }
+            } catch (Throwable ignored) {}
+            String cb = pendingKdCb;
+            pendingKdCb = "";
+            notifyKdDone(payload, cb);
         } else if (req == REQ_APK) {
             handleApkResult(res, data);
         } else if (req == REQ_PHOTO) {
@@ -1646,7 +1851,6 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
-        if (req != 3001) return;
         boolean ok = false;
         try {
             if (grants != null && grants.length > 0) {
@@ -1654,6 +1858,21 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {}
         final boolean granted = ok;
+        if (req == 3002) {
+            /* v2.22.2：短信权限结果——同意就把读到的取件短信直接推给前端，
+             * 拒绝也回一条空结果，前端好把「读短信」按钮恢复成可点。 */
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (web == null) return;
+                    final String payload = granted ? readPickupSmsJson(MainActivity.this)
+                            : "{\"ok\":false,\"needPerm\":true,\"items\":[]}";
+                    web.evaluateJavascript(
+                            "window.__onPickupSms && window.__onPickupSms(" + payload + ")", null);
+                }
+            });
+            return;
+        }
+        if (req != 3001) return;
         runOnUiThread(new Runnable() {
             public void run() {
                 if (web == null) return;
@@ -2421,11 +2640,82 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** v2.22.2 / v2.22.5：读短信里的取件信息并解析成 JSON。
+     *
+     * v2.22.5 起不再只查 content://sms/inbox：用户真机反馈「有短信却说没有」——
+     * 他收到的是运营商（联通）的**卡片式 5G/RCS 消息**，那类消息未必落在收件箱表里，
+     * 也可能在 sms 全表或 MMS 里。所以按三种 URI 依次尝试、按原文去重，任一读到就算。 */
+    private static String readPickupSmsJson(android.content.Context ctx) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        long since = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
+        String[] uris = {"content://sms/inbox", "content://sms", "content://mms/inbox"};
+        int total = 0;
+        Throwable lastErr = null;
+        for (String u : uris) {
+            android.database.Cursor cur = null;
+            try {
+                android.net.Uri uri = android.net.Uri.parse(u);
+                String[] proj = {"body", "date"};
+                cur = ctx.getContentResolver().query(uri, proj, "date>=?",
+                        new String[]{String.valueOf(since)}, "date DESC");
+                if (cur == null) continue;
+                int idxBody = cur.getColumnIndex("body");
+                int idxDate = cur.getColumnIndex("date");
+                // mms 表没有 body 列（正文在 part 表），拿不到就跳过这一种
+                if (idxBody < 0) continue;
+                int n = 0;
+                while (cur.moveToNext() && n < 300 && total < 300) {
+                    String body = cur.getString(idxBody);
+                    long date = idxDate >= 0 ? cur.getLong(idxDate) : 0;
+                    if (body == null || body.length() == 0) continue;
+                    if (!seen.add(body)) continue;      // 三个 URI 会重叠，按原文去重
+                    PickupSmsParser.Row r = PickupSmsParser.parse(body);
+                    if (r == null) continue;
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("plat", r.plat);
+                    o.put("courier", r.courier);
+                    o.put("place", r.place);
+                    o.put("code", r.code);
+                    o.put("tail", r.tail);
+                    o.put("raw", r.raw);
+                    o.put("date", date);
+                    arr.put(o);
+                    n++;
+                    total++;
+                }
+            } catch (Throwable e) {
+                lastErr = e;   // 某个 URI 读不到不算失败，继续试下一个
+            } finally {
+                if (cur != null) try { cur.close(); } catch (Throwable ignored) {}
+            }
+        }
+        if (total == 0 && lastErr != null) {
+            return "{\"ok\":false,\"items\":[],\"error\":"
+                    + org.json.JSONObject.quote(String.valueOf(lastErr)) + "}";
+        }
+        return "{\"ok\":true,\"items\":" + arr.toString() + "}";
+    }
+
     /** v1.1.68：把 WebView 抓到的一整页 JSON 文本交回 window[cb](jsonText)。
      *  payload 本身已是 JSON 文本，quote 包一层成合法 JS 字符串字面量；
      *  cb 单独 quote，防回调名里带引号把脚本截断。与学习通/教务/多平台
      *  三条登录回调彻底分开，不串台。 */
     private void notifyFindDone(final String payload, final String cb) {
+        if (cb == null || cb.length() == 0) return;
+        final String key = org.json.JSONObject.quote(cb);
+        final String lit = org.json.JSONObject.quote(payload == null ? "null" : payload);
+        final String js = "window[" + key + "] && window[" + key + "](" + lit + ")";
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (web != null) web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    /** v2.19.0：把 WebView 采集到的快递身份码 JSON 交回 window[cb](jsonText)。
+     *  与 notifyFindDone 同构（都走 JSONObject.quote 防注入），只是回调链独立。 */
+    private void notifyKdDone(final String payload, final String cb) {
         if (cb == null || cb.length() == 0) return;
         final String key = org.json.JSONObject.quote(cb);
         final String lit = org.json.JSONObject.quote(payload == null ? "null" : payload);

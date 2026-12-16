@@ -129,7 +129,10 @@ const KFREE = (() => {
     campus: '', build: '', buildName: '', week: 0, day: 0, seg: -1, seats: 0,
     busy: false, err: '', rooms: null, at: 0, key: '',
     campuses: null, builds: null,
-    authBad: false   /* v1.1.97：上次失败是不是「教务票据失效」——决定错误区给不给登录入口 */
+    authBad: false,   /* v1.1.97：上次失败是不是「教务票据失效」——决定错误区给不给登录入口 */
+    /* v2.23.0：三个视图 seg=整段空教室 / grid=按节看全楼 / room=单间一周课表
+     * v2.23.1：新增 pick=选教室看当周课表；focusP=从课表页点某一节进来时置顶高亮的那一节 */
+    view: 'seg', room: '', focusP: 0
   };
 
   function termParam() {
@@ -490,6 +493,96 @@ const KFREE = (() => {
     return { hit: hit, unknown: unknown, total: all.length };
   }
 
+  /* ================= v2.23.0：按节看全楼 + 单间一周课表 =================
+   * 用户原话：「你现在只能看教室的上午或者下午。太不方便了」「喜鹊可以看每一节课
+   * 的每个教室的使用情况。或者单独看一个教室的全天课表。」
+   *
+   * 教务那张矩阵里本来就有「每一间教室 × 每一节 × 每一天」的占用格，
+   * 旧界面只把它压成「上午/下午/晚上/全天」四档全空判断，信息丢了一大半。
+   * 这里补两个视图，数据全部来自同一份 parseMatrix 产物，不发新请求：
+   *
+   *   1) 按节看（view='grid'）：选定星期，每节课一行，列出这一节全空的教室、
+   *      在上的教室，以及教务没给数据的教室（unknown，不冒充空）。
+   *   2) 单间一周课表（view='room'）：点任意教室，看它这一周每天每节的占用/空闲。
+   *
+   * 两个纯函数（periodBoard / roomWeek）抽出来导出，test_free.js 直接验。
+   */
+
+  /** 一栋楼里出现过的所有节次标签（数字 + 傍晚），按教务顺序排好。
+   *  数据驱动，不写死 14 节：不同楼/不同学期节次数可能不一样。 */
+  function periodList(rooms) {
+    const hasBang = (rooms || []).some(r => !!r.bang);
+    const nums = new Set();
+    (rooms || []).forEach(r => {
+      Object.keys(r.g || {}).forEach(k => {
+        if (/^\d+$/.test(k)) nums.add(parseInt(k, 10));
+      });
+    });
+    const arr = Array.from(nums).sort((a, b) => a - b).map(p => ({ p: p, bang: false }));
+    if (hasBang) {
+      /* 傍晚排在 11 和 12 之间（教务原表的顺序），找不到 12 就排末尾 */
+      let at = arr.findIndex(x => x.p >= 12);
+      if (at < 0) at = arr.length;
+      arr.splice(at, 0, { p: 0, bang: true });
+    }
+    return arr;
+  }
+
+  /** 某教室某天某一节的占用状态：'busy' 有课 / 'free' 空 / 'unknown' 教务没给 */
+  function cellAt(room, day, p, bang) {
+    const idx = day - 1;
+    if (bang) {
+      if (!room || !room.bang) return 'unknown';
+      return room.bang[idx] ? 'busy' : 'free';
+    }
+    const row = room && room.g ? room.g[String(p)] : null;
+    if (!row) return 'unknown';
+    return row[idx] ? 'busy' : 'free';
+  }
+
+  /** 按节看整栋楼：返回 [{p, bang, label, free:[room...], busy:[room...], unknown:[room...]}]
+   *  只算传入的 rooms（已按座位数筛过），不改变原数组顺序。 */
+  function periodBoard(rooms, day) {
+    const list = rooms || [];
+    return periodList(list).map(it => {
+      const out = { p: it.p, bang: it.bang, label: it.bang ? '傍晚' : String(it.p),
+                    free: [], busy: [], unknown: [] };
+      list.forEach(r => {
+        const st = cellAt(r, day, it.p, it.bang);
+        if (st === 'free') out.free.push(r);
+        else if (st === 'busy') out.busy.push(r);
+        else out.unknown.push(r);
+      });
+      return out;
+    });
+  }
+
+  /** 单间一周课表：返回 {room, days:[{day, cells:[{p,bang,label,state}]}], freeCount}
+   *  以「节次 × 星期」展示，每格 state ∈ busy/free/unknown。 */
+  function roomWeek(room) {
+    const plist = periodList(room ? [room] : []);
+    const days = [];
+    for (let d = 1; d <= 7; d++) {
+      const cells = plist.map(it => ({
+        p: it.p, bang: it.bang, label: it.bang ? '傍晚' : String(it.p),
+        state: cellAt(room, d, it.p, it.bang)
+      }));
+      days.push({ day: d, cells: cells });
+    }
+    let freeCount = 0, busyCount = 0;
+    days.forEach(dd => dd.cells.forEach(c => {
+      if (c.state === 'free') freeCount++;
+      else if (c.state === 'busy') busyCount++;
+    }));
+    return { room: room, days: days, periods: plist, freeCount: freeCount, busyCount: busyCount };
+  }
+
+  /** 某一节是不是「全楼这节全空」——给列表里做个轻标记（可选） */
+  function fullFree(rooms, day, p, bang) {
+    return (rooms || []).length > 0 &&
+      (rooms || []).every(r => cellAt(r, day, p, bang) === 'free');
+  }
+
   /* ---------------- 界面 ---------------- */
 
   function $(id) { return document.getElementById(id); }
@@ -503,6 +596,190 @@ const KFREE = (() => {
       box.appendChild(b);
     });
     return box;
+  }
+
+  /* ================= v2.23.0 界面：视图切换 / 按节全楼 / 单间一周 ================= */
+
+  function timeOf(it) {
+    if (it.bang) return '';
+    try {
+      if (typeof TIMES !== 'undefined' && TIMES && TIMES[it.p - 1]) {
+        return String(TIMES[it.p - 1]).replace('~', '-');
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  /** 顶部视图切换：整段空教室 / 按节看全楼 / 选教室（单间一周） */
+  function viewBar() {
+    const box = el('div', 'seg free-views');
+    const items = [
+      { k: 'seg', t: '整段空教室' },
+      { k: 'grid', t: '按节看全楼' },
+      { k: 'pick', t: '选教室看一周' }
+    ];
+    items.forEach(it => {
+      const on = (ST.view === it.k) || (it.k === 'pick' && ST.view === 'room');
+      const b = el('button', on ? 'on' : '', it.t);
+      b.onclick = () => {
+        if (it.k === 'pick') { ST.view = 'pick'; ST.room = ''; ST.focusP = 0; }
+        else { ST.view = it.k; ST.room = ''; ST.focusP = 0; }
+        paint();
+      };
+      box.appendChild(b);
+    });
+    return box;
+  }
+
+  /** 选教室看当周课表：列出这栋楼所有教室，点一间看它一周 */
+  function paintPicker(body, keepScroll) {
+    const all = (ST.rooms || []).slice().sort((a, b) =>
+      String(a.room).localeCompare(String(b.room), 'zh', { numeric: true }));
+    body.appendChild(el('p', 'hint left', '点一间教室，看它这一周每天的课表（哪节空、哪节有课）。'));
+    if (!all.length) { body.appendChild(el('p', 'hint', '这栋楼没有教室数据。')); return; }
+    const grid = el('div', 'room-grid');
+    all.forEach(r => {
+      const c = el('button', 'room-card pick-room');
+      c.onclick = () => openRoom(r.room);
+      c.appendChild(el('div', 'room-t', r.room));
+      const meta = [r.type, r.seats ? r.seats + ' 座' : ''].filter(Boolean).join(' · ');
+      if (meta) c.appendChild(el('div', 'room-m', meta));
+      c.appendChild(el('div', 'room-f', '看这一周的课表 ›'));
+      grid.appendChild(c);
+    });
+    body.appendChild(grid);
+    body.appendChild(actsRow());
+    body.scrollTop = keepScroll;
+  }
+
+  function seatChips() {
+    return chips(
+      [{ t: '不限座位', v: 0 }, { t: '≥60', v: 60 }, { t: '≥120', v: 120 }, { t: '≥200', v: 200 }],
+      ST.seats,
+      v => { ST.seats = v; paint(); }
+    );
+  }
+
+  function legend() {
+    const box = el('div', 'free-legend');
+    [['free', '空'], ['busy', '有课'], ['unk', '无数据']].forEach(p => {
+      box.appendChild(el('span', 'free-lg ' + p[0], p[1]));
+    });
+    return box;
+  }
+
+  function actsRow() {
+    const acts = el('div', 'free-acts');
+    const again = el('button', 'btn ghost', '刷新');
+    again.onclick = () => loadMatrix(true);
+    const local = el('button', 'btn ghost', '用本机课表估算');
+    local.onclick = () => { if (typeof openFreeLocal === 'function') openFreeLocal(); };
+    acts.appendChild(again);
+    acts.appendChild(local);
+    return acts;
+  }
+
+  function openRoom(name) {
+    ST.prevView = (ST.view === 'grid' || ST.view === 'pick') ? ST.view : 'seg';
+    ST.room = String(name || '');
+    ST.view = 'room';
+    paint();
+  }
+
+  /** 按节看全楼：每一节一行，列出全楼每一间教室这一节的占用状态 */
+  function paintGrid(body, keepScroll) {
+    const day = defDay();
+    const all = (ST.rooms || []).filter(r => !ST.seats || !r.seats || r.seats >= ST.seats);
+    const board = periodBoard(all, day);
+
+    body.appendChild(el('p', 'hint left',
+      DAYS[day - 1] + ' 这一天的每节课 · 点任意教室看它的一周课表'));
+
+    const wrap = el('div', 'free-board');
+    let focusBox = null;
+    board.forEach(row => {
+      const isFocus = ST.focusP && !row.bang && row.p === ST.focusP;
+      const box = el('div', 'free-prow' + (isFocus ? ' focus' : ''));
+      if (isFocus) focusBox = box;
+      const head = el('div', 'free-phead');
+      head.appendChild(el('b', 'free-pt', row.bang ? '傍晚' : '第 ' + row.p + ' 节'));
+      const tm = timeOf(row);
+      if (tm) head.appendChild(el('span', 'free-ptime', tm));
+      head.appendChild(el('span', 'free-pstat',
+        '空 ' + row.free.length + ' · 有课 ' + row.busy.length +
+        (row.unknown.length ? ' · 无数据 ' + row.unknown.length : '')));
+      box.appendChild(head);
+
+      const cells = el('div', 'free-pcells');
+      all.forEach(r => {
+        const st = cellAt(r, day, row.p, row.bang);
+        const c = el('button', 'free-pcell ' + (st === 'free' ? 'free' : st === 'busy' ? 'busy' : 'unk'), r.room);
+        c.onclick = () => openRoom(r.room);
+        cells.appendChild(c);
+      });
+      box.appendChild(cells);
+      wrap.appendChild(box);
+    });
+    body.appendChild(wrap);
+    if (focusBox && focusBox.scrollIntoView) {
+      try { setTimeout(() => { try { focusBox.scrollIntoView({ block: 'center' }); } catch (e) {} }, 30); } catch (e) {}
+    }
+    body.appendChild(legend());
+    body.appendChild(el('p', 'hint left',
+      '数据来自教务系统的空闲节次表，可能有几分钟延迟，以教务页面为准。'));
+    body.appendChild(actsRow());
+    body.scrollTop = keepScroll;
+  }
+
+  /** 单间一周课表：这一间教室 × 一周七天 × 每一节 */
+  function paintRoom(body, keepScroll) {
+    const room = (ST.rooms || []).filter(r => r.room === ST.room)[0];
+    if (!room) { ST.view = 'seg'; ST.room = ''; paint(); return; }
+
+    const back = el('button', 'btn ghost free-back', '‹ 返回教室列表');
+    back.onclick = () => { ST.view = ST.prevView || 'seg'; ST.room = ''; paint(); };
+    body.appendChild(back);
+
+    const head = el('div', 'free-rhead');
+    head.appendChild(el('div', 'free-rname', room.room));
+    const meta = [room.type, room.seats ? room.seats + ' 座' : ''].filter(Boolean).join(' · ');
+    if (meta) head.appendChild(el('div', 'free-rmeta', meta));
+    body.appendChild(head);
+
+    const wk = roomWeek(room);
+    const today = defDay();
+    const allPs = wk.periods.filter(x => !x.bang).map(x => x.p);
+    const todayFree = freeList(room, today, { t: '全天', ps: allPs, bang: true });
+
+    body.appendChild(el('p', 'hint left',
+      '本周空 ' + wk.freeCount + ' 节 · 有课 ' + wk.busyCount + ' 节。' +
+      DAYS[today - 1] + '全天' + (todayFree ? '空 ' + todayFree + ' 节' : '没有整段空着的时间') + '。'));
+
+    const tbl = el('div', 'free-wk');
+    const hr = el('div', 'free-wkrow free-wkhead');
+    hr.appendChild(el('span', 'free-wkpt', '节'));
+    wk.days.forEach(d => {
+      hr.appendChild(el('span', 'free-wkday' + (d.day === today ? ' on' : ''),
+        DAYS[d.day - 1].replace('周', '')));
+    });
+    tbl.appendChild(hr);
+
+    wk.periods.forEach((it, pi) => {
+      const r = el('div', 'free-wkrow');
+      r.appendChild(el('span', 'free-wkpt', it.bang ? '傍晚' : String(it.p)));
+      wk.days.forEach(d => {
+        const c = d.cells[pi];
+        const lab = c.state === 'busy' ? '有' : c.state === 'free' ? '空' : '—';
+        r.appendChild(el('span', 'free-wkcell ' + c.state, lab));
+      });
+      tbl.appendChild(r);
+    });
+    body.appendChild(tbl);
+    body.appendChild(legend());
+    body.appendChild(el('p', 'hint left',
+      '数据来自教务系统的空闲节次表，可能有几分钟延迟，以教务页面为准。'));
+    body.appendChild(actsRow());
+    body.scrollTop = keepScroll;
   }
 
   function paint() {
@@ -566,29 +843,18 @@ const KFREE = (() => {
     wk.appendChild(prev); wk.appendChild(cur); wk.appendChild(next);
     body.appendChild(wk);
 
-    /* 星期 + 时段 */
+    /* 星期 */
     const day = defDay();
     body.appendChild(chips(
       DAYS.map((nm, i) => ({ t: nm.replace('周', ''), v: i + 1 })),
       day,
-      v => { ST.day = v; paint(); }
-    ));
-    const ss = segs();
-    const si = Math.min(defSeg(), ss.length - 1);
-    const seg = ss[si];
-    body.appendChild(chips(
-      ss.map((s, i) => ({ t: s.t, v: i })),
-      si,
-      v => { ST.seg = v; paint(); }
+      v => { ST.day = v; ST.focusP = 0; paint(); }
     ));
 
-    /* 座位筛选 */
-    body.appendChild(chips(
-      [{ t: '不限座位', v: 0 }, { t: '≥60', v: 60 }, { t: '≥120', v: 120 }, { t: '≥200', v: 200 }],
-      ST.seats,
-      v => { ST.seats = v; paint(); }
-    ));
+    /* v2.23.0：视图切换 —— 整段空教室 / 按节看全楼 / 单间一周课表 */
+    body.appendChild(viewBar());
 
+    /* 出错 / 还没数据时，任何视图都先走同一套错误与空态 */
     if (ST.err) {
       body.appendChild(el('p', 'hint left', ST.err));
       /* v1.1.97：票据失效时给一个面板内直达的登录入口，登完自动重查，
@@ -615,6 +881,34 @@ const KFREE = (() => {
       return;
     }
 
+    if (ST.view === 'grid') {
+      body.appendChild(seatChips());
+      paintGrid(body, keepScroll);
+      return;
+    }
+    if (ST.view === 'room' && ST.room) {
+      paintRoom(body, keepScroll);
+      return;
+    }
+    if (ST.view === 'pick') {
+      paintPicker(body, keepScroll);
+      return;
+    }
+    ST.view = 'seg';
+
+    /* 时段 */
+    const ss = segs();
+    const si = Math.min(defSeg(), ss.length - 1);
+    const seg = ss[si];
+    body.appendChild(chips(
+      ss.map((s, i) => ({ t: s.t, v: i })),
+      si,
+      v => { ST.seg = v; paint(); }
+    ));
+
+    /* 座位筛选 */
+    body.appendChild(seatChips());
+
     /* 结果 */
     const r = pick(day, seg);
     const sec = el('div', 'hwsec',
@@ -627,6 +921,7 @@ const KFREE = (() => {
       const grid = el('div', 'room-grid');
       r.hit.forEach(x => {
         const c = el('div', 'room-card');
+        c.onclick = () => openRoom(x.room);
         const t = el('div', 'room-t', x.room);
         c.appendChild(t);
         const meta = [x.type, x.seats ? x.seats + ' 座' : ''].filter(Boolean).join(' · ');
@@ -680,8 +975,42 @@ const KFREE = (() => {
       .catch(e => { ST.err = '出错了：' + ((e && e.message) || e); paint(); });
   }
 
+  /** v2.23.1：从课表页点某一格进来 —— 直接看这一天这一节的空闲教室。
+   *  day=1..7（周一=1），p=第几节（1 起）。打开面板并切到「按节看全楼」，
+   *  把这一节高亮、滚到它。 */
+  function openAt(day, p) {
+    const d = (day >= 1 && day <= 7) ? day : ((new Date().getDay() + 6) % 7 + 1);
+    const pp = (p >= 1 && p <= 20) ? p : 0;
+    ST.day = d;
+    ST.week = (typeof curWeek === 'number' && curWeek) ? curWeek : ST.week;
+    ST.view = 'grid';
+    ST.room = '';
+    ST.focusP = pp;
+    ST.seg = -1;
+    open();
+  }
+
+  /** v2.23.1：直接打开「选教室看一周」视图 */
+  function openPicker() {
+    ST.view = 'pick';
+    ST.room = '';
+    ST.focusP = 0;
+    open();
+  }
+
+  /** v2.23.1：从课程详情里直接看某间教室的一周课表（先切视图再 open 加载） */
+  function showRoom(name) {
+    ST.room = String(name || '');
+    ST.view = 'room';
+    ST.focusP = 0;
+    open();
+  }
+
   return {
     open: open,
+    openAt: openAt,
+    openPicker: openPicker,
+    openRoom: showRoom,
     parseMatrix: parseMatrix,
     freeAt: freeAt,
     freeList: freeList,
@@ -692,6 +1021,11 @@ const KFREE = (() => {
     sysDown: sysDown,
     DOWN_HINT: DOWN_HINT,
     HOST: HOST,
+    periodList: periodList,
+    cellAt: cellAt,
+    periodBoard: periodBoard,
+    roomWeek: roomWeek,
+    fullFree: fullFree,
     state: function () { return ST; }
   };
 })();
