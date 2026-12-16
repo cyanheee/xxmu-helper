@@ -34,6 +34,9 @@ const EDGE = path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x
 
 const theme = process.argv[2] === 'dark' ? 'dark' : 'light';
 const skin = process.argv[3] === 'classic' ? 'classic' : 'nova';
+/* v2.23.0：第四个参数选视图 seg|grid|room，默认 seg（旧行为）
+ * v2.23.1：加 pick（选教室看一周）和 focus（按节视图 + 高亮第 7 节，验证课表点进来） */
+const VIEW = ['seg', 'grid', 'room', 'pick', 'focus'].indexOf(process.argv[4]) >= 0 ? process.argv[4] : 'seg';
 
 /* Panel-only framing, same rules as _shot_toolcards.js: #sheet lives inside
  * #app, so #app cannot be hidden -- only its other children. */
@@ -266,6 +269,10 @@ const BODY = [
   '      }',
   '    } catch(e){}',
   '    try { if (typeof KFREE !== "undefined" && KFREE.state) KFREE.state().seg = 0; } catch(e){}',
+  '    try { if (typeof KFREE !== "undefined" && KFREE.state) { KFREE.state().view = ' + JSON.stringify(VIEW === 'focus' ? 'grid' : VIEW) + '; } } catch(e){}',
+  '    try { if (typeof KFREE !== "undefined" && KFREE.state && ' + JSON.stringify(VIEW) + ' === "room") KFREE.state().room = "A201"; } catch(e){}',
+  '    try { if (typeof KFREE !== "undefined" && KFREE.state && ' + JSON.stringify(VIEW) + ' === "focus") KFREE.state().focusP = 7; } catch(e){}',
+  '    try { if (typeof KFREE !== "undefined" && KFREE.state && ' + JSON.stringify(VIEW) + ' === "pick") KFREE.state().day = 4; } catch(e){}',
   '    try { if (typeof KFREE !== "undefined" && KFREE.open) KFREE.open(); } catch(e){}',
   '    setTimeout(function(){',
   '      try {',
@@ -278,6 +285,12 @@ const BODY = [
   '          "rooms=" + ((st && st.rooms) ? st.rooms.length : -1)',
   '          + " cards=" + document.querySelectorAll("#sh-body .room-card").length',
   '          + " chips=" + document.querySelectorAll("#sh-body .chips").length',
+  '          + " view=" + ((st && st.view) || "")',
+  '          + " prow=" + document.querySelectorAll("#sh-body .free-prow").length',
+  '          + " pcell=" + document.querySelectorAll("#sh-body .free-pcell").length',
+  '          + " wkrow=" + document.querySelectorAll("#sh-body .free-wkrow").length',
+  '          + " focus=" + document.querySelectorAll("#sh-body .free-prow.focus").length',
+  '          + " pickroom=" + document.querySelectorAll("#sh-body .pick-room").length',
   '          + " name=" + ((document.getElementById("sh-name") || {}).textContent || "")',
   '          + " err=" + ((st && st.err) || ""));',
   '      } catch(e){}',
@@ -315,15 +328,16 @@ function measure(html) {
   const i = /data-shot-info="([^"]*)"/.exec(dom);
   if (i) console.log('  info: ' + i[1]);
   /* The panel carries 8 chip rows + up to 12 room cards; 2000 is the ceiling
-   * before something is silently cropped. */
-  return m ? Math.max(320, Math.min(2000, Number(m[1]))) : 900;
+   * before something is silently cropped. v2.23.0 grid/room views are taller
+   * (16 period rows), so allow more and crop only at the screenshot budget. */
+  return m ? Math.max(320, Math.min(VIEW === 'seg' ? 2000 : 4200, Number(m[1]))) : 900;
 }
 
 const a = build();
 const H = measure(a);
-const out = path.join(OUT, 'uix-tool-free-' + skin + '-' + theme + '.png');
+const out = path.join(OUT, 'uix-tool-free-' + skin + '-' + theme + (VIEW === 'seg' ? '' : '-' + VIEW) + '.png');
 edge(['--window-size=390,' + H, '--virtual-time-budget=2600',
   '--screenshot=' + out, 'file:///' + a.replace(/\\/g, '/')]);
-console.log('  uix-tool-free-' + skin + '-' + theme + '.png  ' + fs.statSync(out).size + ' B');
+console.log('  uix-tool-free-' + skin + '-' + theme + (VIEW === 'seg' ? '' : '-' + VIEW) + '.png  ' + fs.statSync(out).size + ' B');
 fs.unlinkSync(a);
 console.log('done ' + skin + ' ' + theme + ' free');

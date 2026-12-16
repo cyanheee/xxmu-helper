@@ -196,6 +196,21 @@
     <div class="top-acts">
       <button id="today" class="pill">今天</button>
       <button id="btnFree" class="pill accent">空教室</button>
+      <!-- v2.22.4：一键看快递——每页右上角都能直达快递页（孤汩要求） -->
+      <button id="topKd" class="pill top-set" aria-label="一键看快递">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>
+        </svg>
+      </button>
+      <!-- v2.22.4：右上角设置入口——每一页都有，不再只管在课表页 -->
+      <button id="topSet" class="pill top-set" aria-label="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+             stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.2"/>
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.1a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.03z"/>
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -251,6 +266,7 @@
     <div class="kb-bar-acts kb-tools">
       <button id="kbCmdBtn" class="btn soft">✎ AI 改课表</button>
       <button id="gradeEntry" class="btn ghost">成绩</button>
+      <button id="roomEntry" class="btn ghost">选教室看课表</button>
     </div>
   </section>
 
@@ -355,6 +371,7 @@
         <div class="row" id="cxAtRow" style="display:none"><span>上次同步</span><span id="cxAt" class="v">--</span></div>
         <button id="btnCxLogin" class="btn">登录学习通（学校统一认证）</button>
         <button id="btnCxSync" class="btn soft" style="display:none">重新抓作业与考试</button>
+        <button id="btnCxRelogin" class="btn ghost" style="display:none">重新登录学习通</button>
         <button id="btnCxOut" class="btn ghost" style="display:none">断开学习通</button>
         <p class="hint tight">只读，不会替你交作业、不会点开考试。登录态只存在这台手机上。</p>
       </div>
@@ -549,6 +566,11 @@
       本页只做「帮你少点几下」。涉及钱的操作（充值、绑卡、下单）一律不代办，请去官方渠道。
     </p>
   </section>
+
+  <!-- ================= 快递 / 身份码 ================= -->
+  <!-- v2.19.0：内容由 kd.js 渲染（身份码翻盖卡 + 待取列表 + 手机号绑定）。
+       所有身份码/取件码都是登录态私有数据，走官方 WebView 注入投影，App 自己不造。 -->
+  <section id="tab-kd" class="tab"></section>
 
   <!-- ================= 我的 ================= -->
   <section id="tab-me" class="tab">
@@ -1007,7 +1029,7 @@
     <div class="about-hero">
       <div class="gate-badge sm">河</div>
       <div class="about-logo">河医大助手</div>
-      <div class="about-ver" id="aboutVer">v2.18.0</div>
+      <div class="about-ver" id="aboutVer">v2.23.1</div>
       <div class="about-desc">河南医药大学 · 课表与作业助手</div>
     </div>
 
@@ -1211,13 +1233,13 @@
     </svg>
     <span>校园事务</span>
   </button>
-  <button data-tab="me">
+  <button data-tab="kd">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
          stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="8.5" r="3.8"/>
-      <path d="M4.5 21c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5"/>
+      <path d="M3.6 7.6 12 3.2l8.4 4.4v8.8L12 20.8l-8.4-4.4z"/>
+      <path d="M3.6 7.6 12 12l8.4-4.4M12 12v8.8"/>
     </svg>
-    <span>我的</span>
+    <span>快递</span>
   </button>
 </nav>
 </div>
@@ -1260,6 +1282,9 @@
      用 XXMU.netCk 带教务 Cookie，只读、只 GET，不提交任何表单。 -->
 <script src="gradepull.js"></script>
 <script src="app.js"></script>
+<!-- v2.19.0：快递 / 身份码 tab。必须在 app.js 之后（用 PAGE_HEAD / switchTab / showTip / XXMU），
+     自带 CSS 注入与事件委托；Android 侧 openKdFor 回传 window.__onKdDone。 -->
+<script src="kd.js"></script>
 <!-- v2.0.0：学习页今日一行 / 一键复制未完成 / 目标绩点。
      必须在 app.js 之后：要用 TIMES、DATA、blocksOf、weekOf、showTip，
      以及 renderHomework 挂出来的 window.__HWITEMS（那一份才算过 left）；

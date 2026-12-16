@@ -193,6 +193,46 @@ if (!fs.existsSync(fx)) {
   // 正常提示仍然原样带出，兜底不能把好文案也吃掉
   const rOk = KFREE.reasonOf('<script>alert(系统正在维护，请稍后重试)</script>');
   ok(rOk.indexOf('系统正在维护') >= 0, '正常提示照旧原样带出（实得 "' + rOk + '"）');
+
+  /* ---------- v2.23.0：按节看全楼 + 单间一周课表 ---------- */
+
+  {
+    const pl = KFREE.periodList(rooms);
+    ok(pl.some(x => x.p === 1) && pl.some(x => x.p === 16), 'periodList 含第 1~16 节');
+    ok(pl.some(x => x.bang), 'periodList 含「傍晚」一节');
+    const bangIdx = pl.findIndex(x => x.bang);
+    ok(bangIdx > 0 && pl[bangIdx + 1] && pl[bangIdx + 1].p === 12,
+      '「傍晚」排在 11 与 12 之间（实得下标 ' + bangIdx + '）');
+
+    ok(KFREE.cellAt(r3401, 4, 7, false) === 'busy', 'cellAt 3401 周四第 7 节 = busy');
+    ok(KFREE.cellAt(r3401, 4, 3, false) === 'free', 'cellAt 3401 周四第 3 节 = free');
+    ok(KFREE.cellAt(r3401, 4, 99, false) === 'unknown', 'cellAt 教务没给的节次 = unknown（不冒充空）');
+    ok(KFREE.cellAt({ room: 'X', g: {} }, 1, 1, true) === 'unknown', 'cellAt 没有 bang 行的教室 = unknown');
+
+    const board = KFREE.periodBoard(rooms, 4);
+    ok(board.length === pl.length, 'periodBoard 行数 = 节次数（' + board.length + '）');
+    const row7 = board.filter(x => !x.bang && x.p === 7)[0];
+    ok(!!row7 && row7.busy.some(r => r.room === '3401'), '按节看：周四第 7 节 3401 落在 busy');
+    ok(!!row7 && !row7.free.some(r => r.room === '3401'), '按节看：周四第 7 节 3401 不在 free');
+    const row3 = board.filter(x => !x.bang && x.p === 3)[0];
+    ok(!!row3 && row3.free.some(r => r.room === '3401'), '按节看：周四第 3 节 3401 落在 free');
+    const sum = board.every(x => x.free.length + x.busy.length + x.unknown.length === rooms.length);
+    ok(sum, '按节看：每行三栏合计 = 教室总数（不丢教室）');
+
+    const wk = KFREE.roomWeek(r3401);
+    ok(wk.days.length === 7, '单间一周：7 天都在');
+    const d4 = wk.days[3];
+    const c7 = d4.cells.filter(c => !c.bang && c.p === 7)[0];
+    const c3 = d4.cells.filter(c => !c.bang && c.p === 3)[0];
+    ok(!!c7 && c7.state === 'busy', '单间一周：3401 周四第 7 节 = busy');
+    ok(!!c3 && c3.state === 'free', '单间一周：3401 周四第 3 节 = free');
+    ok(wk.freeCount > 0 && wk.busyCount > 0, '单间一周：空/有课计数都 > 0（' + wk.freeCount + '/' + wk.busyCount + '）');
+
+    const onlyFree = { room: 'T1', g: { '1': [false, false, false, false, false, false, false] }, bang: null };
+    ok(KFREE.fullFree([onlyFree], 1, 1, false) === true, 'fullFree：单间全空时 true');
+    ok(KFREE.fullFree([onlyFree, r3401], 4, 7, false) === false, 'fullFree：混进有课教室时 false');
+    ok(KFREE.fullFree([], 1, 1, false) === false, 'fullFree：空列表不算全空');
+  }
 }
 
 /* ---------- 时段切分 ---------- */

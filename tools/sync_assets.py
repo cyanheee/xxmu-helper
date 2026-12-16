@@ -19,7 +19,7 @@ ROOT = os.path.dirname(HERE)
 WEB = os.path.join(ROOT, "web")
 ASSETS = os.path.join(ROOT, "android", "assets")
 
-FILES = ["index.html", "app.css", "app.js", "data.js", "homework.js"]
+FILES = ["index.html", "app.css", "app.js", "data.js", "homework.js", "kd.js"]
 
 
 def md5(p):
@@ -56,7 +56,7 @@ def main():
     if bad:
         print("\n不一致：%s" % ", ".join(bad))
         return 1
-    print("\n5/5 文件一致，assets 与 web 同步完成。")
+    print("\n%d/%d 文件一致，assets 与 web 同步完成。" % (len(FILES) - len(bad), len(FILES)))
     return 0
 
 

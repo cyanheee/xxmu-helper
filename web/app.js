@@ -192,6 +192,11 @@ function renderWeek() {
       const cell = el('div', 'cell' + (isThisWeek && d === todayD ? ' today' : '') +
         (PART_HEAD[p] ? ' gfirst' : ''));
       cell.style.gridArea = `${p + 1} / ${d + 1}`;
+      /* v2.23.1：点课表里某一格的空白 → 直接看这一天这一节的空闲教室
+       * （仿喜鹊：不用先进空教室面板再切视图）。 */
+      cell.onclick = () => {
+        if (typeof KFREE !== 'undefined' && KFREE.openAt) KFREE.openAt(d, p);
+      };
       grid.appendChild(cell);
     }
   }
@@ -224,7 +229,7 @@ function renderWeek() {
         box.appendChild(el('span', 'pr',
           (b.span > 1 ? `第 ${b.start}-${endP} 节` : `第 ${b.start} 节`) + ' · ' + DAY_PART(b.start)));
       }
-      box.onclick = () => openSheet(b);
+      box.onclick = () => openSheet(Object.assign({}, b, { _day: d, _week: curWeek }));
       grid.appendChild(box);
     }
   }
@@ -499,6 +504,22 @@ function openSheet(b) {
     r.appendChild(val);
     body.appendChild(r);
   });
+  /* v2.23.1：仿喜鹊——课程详情里直接查「这一节哪些教室空」，
+   * 也能跳去这间教室的一周课表。 */
+  if (typeof KFREE !== 'undefined') {
+    const acts = el('div', 'free-acts');
+    if (KFREE.openAt && b._day) {
+      const bk = el('button', 'btn ghost', '这节哪些教室空');
+      bk.onclick = () => KFREE.openAt(b._day, b.start);
+      acts.appendChild(bk);
+    }
+    if (KFREE.openRoom && b.room) {
+      const br = el('button', 'btn ghost', '这间教室一周课表');
+      br.onclick = () => KFREE.openRoom(b.room);
+      acts.appendChild(br);
+    }
+    if (acts.children.length) body.appendChild(acts);
+  }
   sheet.classList.add('on');
 }
 
@@ -1389,6 +1410,10 @@ const CxUI = (() => {
     const show = id => { const e = $(id); if (e) e.style.display = on ? 'block' : 'none'; };
     const hide = id => { const e = $(id); if (e) e.style.display = on ? 'none' : 'block'; };
     show('btnCxSync'); show('btnCxOut'); hide('btnCxLogin');
+    /* v2.23.1：已登录时也给一个「重新登录学习通」入口。
+     * 原因：cookie 过期后本地判据仍显示「已登录」，登录按钮被藏起来，
+     * 用户报「学习通登录页没有了，没法重新登录」。现在随时能重登。 */
+    show('btnCxRelogin');
 
     const atRow = $('cxAtRow');
     const at = $('cxAt');
@@ -1425,7 +1450,13 @@ const CxUI = (() => {
       if (!r.ok) {
         if (r.needLogin) {
           paint();
-          if (!silent) showTip('学习通登录已失效\n\n' + r.error + '\n\n点下面的按钮重新登录。');
+          /* v2.23.1：人手动点「重新抓作业与考试」却撞上登录失效时，
+           * 直接把他送进学习通登录页——原来只弹一句「点下面的按钮重新登录」，
+           * 可那个按钮早被藏起来了（已登录态），用户根本找不到登录页。 */
+          if (!silent) {
+            XXMU.toast('学习通登录已失效，请重新登录');
+            login();
+          }
           return;
         }
         if (!silent) showTip('抓取失败\n\n' + r.error);
@@ -1449,6 +1480,8 @@ const CxUI = (() => {
   function init() {
     const a = $('btnCxLogin');
     if (a) a.onclick = login;
+    const rl = $('btnCxRelogin');
+    if (rl) rl.onclick = login;
     const b = $('btnCxSync');
     if (b) b.onclick = () => sync(false);
     const c = $('btnCxOut');
@@ -2702,6 +2735,7 @@ const PAGE_HEAD = {
   learn: ['学习', '作业与考试'],
   wiki: ['校园 WIKI', '学校资料与官方入口'],
   campus: ['校园事务', '饮水机 · 常用入口'],
+  kd: ['快递', '身份码 · 待取'],
   me: ['我的', '账号与数据'],
   about: ['关于', '开发者与反馈'],
   admin: ['管理控制台', '服务器后台'],
@@ -2780,6 +2814,11 @@ function switchTab(name) {
       if (stale) CxUI.sync(true);
     }
   }
+
+  /* v2.22.1：去掉进快递 tab 的自动 refresh。
+   * 原逻辑一进 tab 就 Host.openKdFor 打开官方身份码页，未登录时官方页直接弹
+   * 淘宝/拼多多登录页 —— 用户「每次一点快递就弹出去让我登录，很烦人」的根因。
+   * 现在只显示本机已缓存的数据；要读官方页必须用户自己点卡片上的按钮。 */
 }
 
 /* ===== 返回键接管 =====
@@ -2939,6 +2978,18 @@ document.querySelectorAll('#tabs button').forEach(b => {
   };
   const sback = document.getElementById('settingsBack');
   if (sback) sback.onclick = () => switchTab('me');
+
+  /* v2.22.4：右上角设置齿轮——任意页都能一键进设置（孤汩要求「每一页都有」）。
+   * 设置仍是「我的」下的二级页，TAB_PARENT 会把返回箭头接回「我的」。 */
+  const topSet = document.getElementById('topSet');
+  if (topSet) topSet.onclick = () => {
+    switchTab('settings');
+    if (typeof THEME !== 'undefined' && THEME.paint) THEME.paint();
+    if (typeof SKIN !== 'undefined' && SKIN.paint) SKIN.paint();
+  };
+  /* v2.22.4：一键看快递 —— 任意页右上角直达快递页 */
+  const topKd = document.getElementById('topKd');
+  if (topKd) topKd.onclick = () => switchTab('kd');
 
   /* v1.1.56：外观轴 = 深浅（THEME）× 皮肤（SKIN）两条正交开关。
    * 从「我的」直接点皮肤行也能进设置，进来后两组按钮都要重画。 */
@@ -6085,6 +6136,11 @@ window.__onUnlocked = function () {
   }
   const gr = document.getElementById('gradeEntry');
   if (gr && typeof GRADES !== 'undefined') gr.onclick = () => GRADES.open();
+  /* v2.23.1：选一间教室看它这周的课表（仿喜鹊） */
+  const rm = document.getElementById('roomEntry');
+  if (rm && typeof KFREE !== 'undefined' && KFREE.openPicker) {
+    rm.onclick = () => KFREE.openPicker();
+  }
 })();
 
 /* 顶部「空教室」按钮：在课表页时直接开，其他页跳到课表再开。

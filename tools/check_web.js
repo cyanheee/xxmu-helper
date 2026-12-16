@@ -1297,6 +1297,27 @@ if (/function openFreeSheet/.test(app)) fail('app.js 还留着 openFreeSheet（v
 if (!/\.room-grid\{/.test(cssTxt)) fail('app.css 缺少 .room-grid');
 if (!/\.room-card\{/.test(cssTxt)) fail('app.css 缺少 .room-card');
 if (!/\.room-f\{/.test(cssTxt)) fail('app.css 缺少 .room-f');
+/* v2.23.0：按节看全楼 + 单间一周课表（用户：只能看上午/下午太不方便） */
+has(free, 'function periodBoard', 'free.js 有 periodBoard（按节看全楼）');
+has(free, 'function roomWeek', 'free.js 有 roomWeek（单间一周课表）');
+has(free, 'function paintGrid', 'free.js 有 paintGrid 视图');
+has(free, 'function paintRoom', 'free.js 有 paintRoom 视图');
+has(free, 'function viewBar', 'free.js 有视图切换条');
+if (!/\.free-pcell\{/.test(cssTxt)) fail('app.css 缺少 .free-pcell（按节全楼的教室格）');
+if (!/\.free-wkcell\{/.test(cssTxt)) fail('app.css 缺少 .free-wkcell（单间一周的格）');
+if (/\.free-pcell\{[^}]*#[0-9a-fA-F]{3,6}/.test(cssTxt)) fail('free 新样式里不许写裸色值（深色会花）');
+/* v2.23.1：课表点某一节看空教室 / 选教室看一周 / 学习通重新登录入口 */
+has(app, 'KFREE.openAt(d, p)', 'app.js 课表格点击调 KFREE.openAt');
+has(app, "getElementById('roomEntry')", 'app.js 绑定「选教室看课表」按钮');
+has(free, 'function openAt', 'free.js 有 openAt（从课表点某一节）');
+has(free, 'function openPicker', 'free.js 有 openPicker（选教室看一周）');
+has(free, 'function paintPicker', 'free.js 有 paintPicker 视图');
+has(idx, 'id="roomEntry"', 'index.html 有选教室看课表按钮');
+has(idx, 'id="btnCxRelogin"', 'index.html 有重新登录学习通按钮');
+has(app, 'btnCxRelogin', 'app.js 绑定重新登录学习通');
+has(cx, 'K_DEAD', 'chaoxing.js 有登录失效标记 K_DEAD');
+has(cx, 'markDead', 'chaoxing.js 有 markDead');
+has(app, 'function login', 'CxUI 有 login');
 const webAct = read('android/src/com/xxmu/helper/WebActivity.java');
 has(webAct, 'FIT_JS', 'WebActivity 有 FIT_JS（把桌面布局缩进手机视口）');
 has(webAct, 'v.evaluateJavascript(FIT_JS', 'WebActivity 在 onPageFinished 里真调了 FIT_JS');

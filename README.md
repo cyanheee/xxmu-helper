@@ -11,7 +11,7 @@
 Timetable · Assignment countdown · Free classrooms · Water dispenser · Campus info
 
 [![Platform](https://img.shields.io/badge/platform-Android%207.0%2B-3ddc84?logo=android&logoColor=white)](#)
-[![Version](https://img.shields.io/badge/version-1.1.97-2563eb)](https://github.com/cyanheee/xxmu-helper/releases)
+[![Version](https://img.shields.io/badge/version-2.23.1-2563eb)](https://github.com/cyanheee/xxmu-helper/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![QQ](https://img.shields.io/badge/QQ-692962849-12b7f5?logo=tencentqq&logoColor=white)](https://wpa.qq.com/msgrd?v=3&uin=692962849&site=qq&menu=yes)
 
@@ -23,7 +23,7 @@ Timetable · Assignment countdown · Free classrooms · Water dispenser · Campu
 <img src="docs/shots/shot-learn.svg" width="24%" alt="学习">
 <img src="docs/shots/shot-water.svg" width="24%" alt="饮水机">
 
-<sub>界面示意图（按 App 真实结构绘制，非真机截图）·当前 v1.1.82：四个平台的作业考试清单打开就自己更新、雨课堂同一条作业不再重复出现，「水墨云图」浅色皮肤之外另有深色与最初的经典皮肤可切换</sub>
+<sub>界面示意图（按 App 真实结构绘制，非真机截图）·当前 v2.23.1：课表上点某一节直接看这一节哪间教室空，新增「选教室看课表」；学习通登录失效后更好重新登录</sub>
 
 </div>
 
@@ -58,7 +58,7 @@ Timetable · Assignment countdown · Free classrooms · Water dispenser · Campu
 | 直连下载 | <https://xxmu-auth.pages.dev/v1/apk> |
 | 更新群 | QQ `1097668324` |
 
-当前版本 **v1.1.82 / 1182**（2026-11-14）：四个平台的作业、考试清单现在打开 App 或切回前台就自己悄悄重对一遍，前台放着每半小时再刷一次，十分钟内的重复打开不反复打、退到后台不刷；哪个平台登录掉了，只在它的连接卡上写清原因、给一键重登，不弹满屏提示，也不拿空清单冒充「没作业」，已读到的旧数据照旧留着。雨课堂扫码页不再一闪就关，扫完进课程页点右上角「完成」才算登好，失效时写清当前区域和两种原因。扫码、登录过期仍要本人来，App 只读取清单不代签到、不代交作业。此前知到作业考试接入、水墨云图浅色皮肤、像素小伙伴、能翻页的相册和留言板、空调房间防呆、课前提醒连堂只响一次都还在。这一版还修掉了雨课堂同一条作业被列成两张卡的问题：按名字与截止时间对一遍，只留信息更全的作业卡，真考试不误删、重复推送合一张，待完成的数量跟着变准。
+当前版本 **v2.23.1 / 22310**（2026-12-16）：空闲教室更顺手了——在课表页面点任意一格的空白，直接弹出那一天、那一节整栋楼哪间教室空着、哪间在上课，哪间教务没给数据也直说；课表页底部新增「选教室看课表」，挑一间教室就能看它这一周每天每节的课表，课程详情里也有「这节哪些教室空」「这间教室一周课表」两个入口；原来的整段空教室、按节看全楼、单间一周课表都还在。学习通登录失效后账号绑定卡会如实变回未登录，并随时留着一个「重新登录学习通」的入口，点重新抓取碰到失效会直接带你进登录页。此前快递待取（读取本机取件短信）、快递物流轨迹、手机号查快递、顶栏一键看快递/设置都还在。
 
 > 在微信里打开会提示无法下载安装包，这是微信的限制。点右上角「···」→「在浏览器打开」，再点一次下载即可。
 
@@ -252,7 +252,7 @@ None of these is hard on its own, but you do them several times a day. This app 
 | Direct APK | <https://xxmu-auth.pages.dev/v1/apk> |
 | Update group | QQ `1097668324` |
 
-Current release **v1.1.82 / 1182** (2026-11-14): homework and exam lists from all four platforms now quietly refresh themselves when you open the app or switch back to it, and again every half hour while it stays in the foreground — repeated opens inside ten minutes do not hammer the servers, and nothing runs in the background. If any platform login has expired, the app states the reason on the connection card for that platform with a one-tap re-login, instead of popping toasts everywhere or quietly showing an empty "no homework" list; data already read is kept. The Yuketang (雨课堂) QR sign-in page no longer closes itself: scan, reach the course page and tap "Done" in the top-right corner to finish signing in, and when it expires the card shows the current region and the two most likely causes. Scanning a QR code and re-signing in after a session expires still need you; the app only reads lists, never signs in, submits homework or posts for you. Earlier work — direct Zhidao homework/exam reading, the ink-wash light skin, pixel companions, page-flipping album and message board, air-conditioning room anti-mistakes, and one reminder for back-to-back periods — is all still there. This release also fixes a Yuketang (雨课堂) homework item appearing twice: the same assignment was pushed again by the upcoming-exam endpoint and showed up once as homework and once as an exam card. The app now matches by name and deadline, keeps the richer homework card, leaves real exams alone, merges duplicate exam pushes, and the "to do" count is right again.
+Current release **v2.23.1 / 22310** (2026-12-16): free classrooms got a lot friendlier — tap any empty cell in the timetable to see which rooms are free and which are in use for that period of that day (periods the school has no data for are marked as such); a new "pick a room" button under the timetable shows one room's whole week period by period, and a course's detail sheet now offers "which rooms are free this period" and "this room's week". The original whole-segment free-room list, period-by-period building view and single-room week view all remain. When the Chaoxing login expires, the account card now truthfully shows "not logged in" and always keeps a "log in again" entry; tapping refresh on an expired session takes you straight to the login page. Earlier work — messages-based parcel pickup reading, express tracking, phone-number parcel lookup, the always-there top-bar shortcuts — is all still there.
 
 > Opening the page inside WeChat will refuse to download the APK — that is WeChat's own restriction. Tap "···" in the top-right corner → "Open in browser", then tap download again.
 

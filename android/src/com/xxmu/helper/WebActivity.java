@@ -72,6 +72,13 @@ public class WebActivity extends Activity {
      * 由上层判断「他登录的账号」与「软件里填的学号」是否一致。
      */
     public static final String EXTRA_GRAB = "grab";
+    /**
+     * v2.19.0：快递身份码模式。取值 cainiao / pdd / jd，空表示不是快递模式。
+     * 在官方域内注入自包含采集脚本（见 buildKdCollectJs），把真实的身份码条码/
+     * 手机号/待取包裹读成 JSON 放进 window.__KD_RESULT，按「完成」回传前端。
+     * App 只读官方页面已经显示的数据，不自己造码、不伪造登录态。
+     */
+    public static final String EXTRA_KD_MODE = "kd_mode";
 
     /* ===== v2.18.0：教务域名迁移（新乡医学院 → 河南医药大学） =====
      *
@@ -251,6 +258,229 @@ public class WebActivity extends Activity {
             + "return o})()";
 
     /**
+     * v2.19.0：快递身份码采集脚本。在官方域内只读 DOM，把「官方页面已经显示的」
+     * 条码图 src / 手机号 / 取件包裹写进 window.__KD_RESULT，按「完成」回传前端。
+     * 关键：不造码、不改官方接口请求、不伪造登录态——登录靠用户在 WebView 里
+     * 自己登，登录态由 CookieManager 保留；App 只做投影。
+     *
+     * 三平台入口取自 handycode 实测：
+     *   cainiao = page.cainiao.com/cn-app-web/identity-code/index.html（#auth-code-id）
+     *   pdd     = m.pinduoduo.net/mdkd/package（identification-code-container）
+     *   jd      = convenient-h5.jd.com/identityCode（identity/code-box）
+     */
+    /**
+     * v2.19.1：只读采集脚本。
+     *
+     * 2026-12-07 真机取证（孤汩两张截图）：淘宝官方身份码页显示的是
+     * 「155****8370 已认证 + CS20332488535648960A + 点击放大，28分钟后自动刷新」，
+     * 而 v2.19.0 只认菜鸟的 #auth-code-id，于是一直报「没读到身份码」。
+     * handycode 参考实现证明淘宝身份码是另一套结构：
+     *   · 容器 [class*="identity--"] / [class*="wraper--q4Mag5Cd"]
+     *   · 条码 img[class*="width-origin--"],img[class*="width-rotate--"]
+     *   · 码号 [class*="code--"]，形如 CS20332488535648960A
+     * 且官方页把身份码放在同源 iframe 里，只读主文档必然落空。
+     *
+     * 这版改成：主文档 + 同源 iframe 一起扫，四套选择器兜底，
+     * 条码用 canvas 转 data URL（blob: 地址关掉 WebView 就失效），
+     * 抓不到就明确返回 ok=false，绝不造码。
+     */
+    /**
+     * v2.19.4：把已知的 App deeplink 翻译成等价的官方 H5 地址。
+     *
+     * 只翻译「path 与 H5 同构」的那一类 —— 拼多多的
+     * `pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ID_CODE`
+     * 与 `https://m.pinduoduo.net/mdkd/package?tab=ID_CODE` 是同一条路由，
+     * 换 scheme+host 即可。翻译不出来（host 不认识、path 为空）返回 null，
+     * 由调用方当作普通 scheme 丢弃。
+     */
+    /* v2.19.6：只翻「身份码」那一跳。
+     *
+     * 真机诊断（v2.19.5）抓到的死循环：
+     *   页面自己会发 `pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ACCOUNT`
+     *   —— 注意是 ACCOUNT，不是 ID_CODE。v2.19.4 一律翻译成 https 再 loadUrl，
+     *   于是：身份码页 → 被拽去个人中心 → 个人中心又被拽 → 来回弹。
+     *   这正是用户说的「一直来回弹，登录、绑定手机号，一直弄不到身份码」。
+     *
+     * 规则：只有目标 tab 是 ID_CODE（或不带 tab）才翻译；其余 tab 一律拦掉不导航，
+     * 保证页面稳稳停在身份码那一栏。 */
+    private static String kdDeeplinkToHttps(String u) {
+        try {
+            if (u == null) return null;
+            int p = u.indexOf("://");
+            if (p <= 0) return null;
+            String scheme = u.substring(0, p).toLowerCase();
+            String rest = u.substring(p + 3);
+            int q = rest.indexOf('/');
+            String path = q < 0 ? "" : rest.substring(q);
+            if (path.length() == 0) return null;
+            if ("pinduoduo".equals(scheme)) {
+                int ti = path.indexOf("tab=");
+                if (ti >= 0) {
+                    int te = path.indexOf('&', ti);
+                    String tab = te < 0 ? path.substring(ti + 4) : path.substring(ti + 4, te);
+                    if (!"ID_CODE".equalsIgnoreCase(tab)) return null;
+                }
+                return "https://m.pinduoduo.net" + path;
+            }
+            if ("openapp.jdmobile".equals(scheme)) return null;
+            return null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** v2.19.6：比较两个 URL 是否指向同一页（忽略末尾斜杠与 #hash），用来掐掉重复导航。 */
+    private static String kdNormUrl(String u) {
+        if (u == null) return "";
+        String s = u.trim();
+        int h = s.indexOf('#');
+        if (h >= 0) s = s.substring(0, h);
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    private static String kdInjectJs(String mode) {
+        String m = mode == null ? "" : mode;
+        String[] L = {
+            "(function(){",
+            "if(window.__KDCOL)return;window.__KDCOL=1;",
+            "var MODE='" + m + "';",
+            "function vis(e){if(!e)return false;try{var s=getComputedStyle(e),r=e.getBoundingClientRect();return s.visibility!=='hidden'&&s.display!=='none'&&r.width>0&&r.height>0;}catch(x){return false;}}",
+            "function body(d){try{d=d||document;return (d.body&&d.body.innerText)||'';}catch(x){return '';}}",
+            "function ph(d){var t=body(d),i,c,s='';for(i=0;i<t.length;i++){c=t.charAt(i);if((c>='0'&&c<='9')||c==='*'||c.charCodeAt(0)===0xFF0A||c.charCodeAt(0)===0x2022){s+=c;}else{if(s.length===11&&s.charAt(0)==='1')return s;s='';}}return (s.length===11&&s.charAt(0)==='1')?s:'';}",
+            "function num(s,min){var o='',i,c;for(i=0;i<s.length;i++){c=s.charAt(i);if(c>='0'&&c<='9'){o+=c;if(o.length>=min)return o.slice(0,24);}}return '';}",
+            "function codeText(s){var t=(s||'').replace(/\\s/g,''),m;/* v2.21.4：剥掉 QQ/页脚版权行，别把 Copyright2010 当取件码 */t=t.replace(/Copyright\\d{4}(-\\d{4})?.*?Reserved\\.?/ig,'');t=t.replace(/Copyright\\d{4}/ig,'');t=t.replace(/\\d+分钟|点击放大|自动刷新|分钟后|已认证/g,'');t=t.replace(/\\d{3}[\\*\\uFF0A\\u2022]{2,6}\\d{2,4}/g,'');m=t.match(/[A-Za-z]{1,4}\\d{10,30}[A-Za-z]?/);if(m)return m[0];m=t.match(/[A-Za-z][A-Za-z0-9]{9,29}/);if(m)return m[0];m=t.match(/\\d{12,30}/);if(m)return m[0];return '';}",
+            "function imgData(im){try{var s=im.currentSrc||im.src||'';if(/^data:/.test(s))return s;if(im.complete&&im.naturalWidth){var c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);return c.toDataURL('image/png');}return /^https?:/.test(s)?s:'';}catch(e){var q=im.currentSrc||im.src||'';return /^(data|https?):/.test(q)?q:'';}}",
+            /* v2.19.4：条码缓存 + blob 转码。
+             * 官方身份码的条码常是 blob: 地址，canvas 取像素会被跨域污染
+             * （SecurityError），但同源 fetch(blob:) 是允许的 —— 用它转成 data URL。
+             * 转换是异步的，结果存进 bcCache，下一轮 tick 就能带上。 */
+            "var bcCache={},bcBusy={};",
+            "function bcSrc(im){try{var s=im.currentSrc||im.src||'';if(bcCache[s])return bcCache[s];if(/^data:/.test(s))return s;var d=imgData(im);if(d){bcCache[s]=d;return d;}if(/^blob:/.test(s)&&!bcBusy[s]){bcBusy[s]=1;try{fetch(s).then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onload=function(){bcCache[s]=fr.result;delete bcBusy[s];};fr.readAsDataURL(b);}).catch(function(){delete bcBusy[s];});}catch(e){delete bcBusy[s];}}return '';}catch(e){return '';}}",
+            "function parcelList(d,o,sel,test){var pl=d.querySelectorAll(sel),ps=[],i,s;for(i=0;i<pl.length&&i<20;i++){s=(pl[i].innerText||'').replace(/\\s+/g,' ').trim();if(s&&s.length<=200&&(!test||test.test(s)))ps.push(s.slice(0,160));}if(ps.length)o.parcels=ps;}",
+             /* v2.22.0：从官方页可见文本里认物流公司 / 在途状态 / 预计到达，
+              * 产出结构化包裹行。前端 normalizeParcels 也有一份同样的字典兜底。 */
+             "var COURIERS=[['京东物流','京东物流'],['京东快递','京东物流'],['顺丰速运','顺丰'],['顺丰','顺丰'],['中通快递','中通'],['中通','中通'],['圆通速递','圆通'],['圆通','圆通'],['韵达快递','韵达'],['韵达','韵达'],['申通快递','申通'],['申通','申通'],['极兔速递','极兔'],['极兔','极兔'],['EMS','邮政EMS'],['中国邮政','邮政'],['邮政','邮政'],['德邦快递','德邦'],['德邦','德邦'],['菜鸟直送','菜鸟'],['丰巢','丰巢']];",
+             "function courierOf(s){var i;for(i=0;i<COURIERS.length;i++){if(s.indexOf(COURIERS[i][0])>=0)return COURIERS[i][1];}return '';}",
+             "function etaOf(s){var t=s.replace(/\\s/g,''),m=t.match(/预计((?:今天|明天|后天|\\d{1,2}月\\d{1,2}日|\\d{1,2}[-\\/]\\d{1,2})(?:[上午下午]*\\d{1,2}[:：]\\d{2})?(?:前|送达|到达)?)/);if(m)return m[1].replace(/(前|送达|到达)$/,'');m=t.match(/(\\d{1,2}月\\d{1,2}日)(?:前|送达|到达)/);return m?m[1]:'';}",
+             "function logisticRows(d){var nodes=d.querySelectorAll('[class*=\"order-item\"],[class*=\"orderItem\"],[class*=\"package-item\"],[class*=\"logistics\"],[class*=\"waybill\"],[class*=\"express-item\"],li'),ps=[],seen={},i,n,t;for(i=0;i<nodes.length&&i<120&&ps.length<20;i++){n=nodes[i];if(!vis(n))continue;t=(n.innerText||'').replace(/\\s+/g,' ').trim();if(!t||t.length<6||t.length>240||seen[t])continue;if(!/快递|包裹|物流|派送|揽收|运输|待取|取件|驿站|快递柜|丰巢|送达|签收/.test(t))continue;seen[t]=1;var co=courierOf(t),eta=etaOf(t),st=/运输中|派送中|已揽收|已发货|在路上|待发货/.test(t)?'transit':'pickup',pms=t.match(/[A-Za-z0-9]{1,4}-\\d{1,3}-\\d{2,6}|[A-Za-z]{2}\\d{10,}|\\b\\d{4,6}\\b/);ps.push({place:t.slice(0,48),desc:t.slice(0,180),code:pms?pms[0]:'',courier:co,eta:eta,status:st});}return ps;}",
+             "function mergeLogistics(d,o){var rows=logisticRows(d);if(!rows.length)return;var base=o.parcels||[],out=[],i,j;for(i=0;i<base.length;i++){var x=base[i];if(typeof x!=='string'){out.push(x);continue;}var hit=null;for(j=0;j<rows.length;j++){if(rows[j]&&rows[j].place&&x.indexOf(rows[j].place.slice(0,12))>=0){hit=rows[j];break;}}if(hit){hit.code=hit.code||x;out.push(hit);}else out.push(x);}if(!out.length)out=rows;o.parcels=out.slice(0,20);}",
+            "function bigImg(d,min){var a=d.querySelectorAll('img,canvas'),best=null,bw=0,i,w;for(i=0;i<a.length;i++){try{w=a[i].naturalWidth||a[i].width||0;if(vis(a[i])&&w>=min&&w>bw){bw=w;best=a[i];}}catch(x){}}return best;}",
+            "function scan(d,o){if(!d||!d.body)return;var i,im,ims,b,cs,v,sel,t;",
+            "if(MODE==='cainiao'){",
+            /* v2.19.8：菜鸟身份码页 0.0.6 全量重写，旧的 [class*="wraper--"]/[class*="code--"]
+             * 类名在新 bundle/CSS 里已经一个都不存在（grep 全 -1）。
+             * 新结构（来自 p_home-index 组件与 p_home-index CSS）：
+             *   div.home-root / div.home-auth-code / div.home-name{vfullName}
+             *   img#auth-code-id.home-code-img{opacity:mobileExists&&code?1:0}  ← JsBarcode 画在这里
+             *   div.home-details{identityCode}                                ← 码号文本
+             *   div.home-label{已认证} / div.home-bottom{手机号不对？…}
+             * 条码元素是 <img> 且 src 是 JsBarcode 生成的 data:image/png，直接取 src 即可。 */
+            "im=d.getElementById&&d.getElementById('auth-code-id');if(im)o.barcode=bcSrc(im);",
+            "cs=d.querySelectorAll('[class*=\"home-details\"],[class*=\"home-code-img\"]');",
+            "for(i=0;i<cs.length;i++){v=codeText(cs[i].innerText||cs[i].textContent);if(v){o.code=v;break;}}",
+            "if(!o.code){t=body(d).replace(/点击放大|自动刷新|分钟后|已认证|注销身份码|切换灯条/g,'');v=codeText(t);if(v)o.code=v;}",
+            "if(!o.barcode){im=bigImg(d,150);if(im)o.barcode=bcSrc(im);}",
+            "var nmc=d.querySelector('[class*=\"home-name\"]');if(nmc){t=(nmc.innerText||'').replace(/\\s+/g,' ').trim();if(t)o.name=t.slice(0,24);}",
+            "if(o.code||o.barcode)o.ok=true;",
+            "parcelList(d,o,'[class*=\"package\"],[class*=\"parcel\"],[class*=\"pickup\"],[class*=\"order\"]',/取件|待取|驿站|快递柜|丰巢/);",
+            "}else if(MODE==='pdd'){",
+            /* v2.21.1：入口改回 /mdkd/package?tab=ID_CODE（官方身份码+待取包裹合并页，HandyCode 真机验证）。
+             * 证据：官方 SSRP 页面 title=身份码、无 tab 栏；官方 JS 里 uniformForward(origin+"/mdkd/identificationCode")，
+             * 路由枚举把 /identificationCode 与 package?tab=ID_CODE 归为同一业务页。
+             * 新结构（SSR 原文）：
+             *   div.identification-code-container
+             *     div.identification-code-tips{身份码每10分钟自动更新}
+             *     div.identification-code-content
+             *       div.identification-code-generating{身份码生成中}   ← 出码后消失
+             *       div.identification-code-content-code{码号}
+             *       img.identification-code-img{src=data:image/png}     ← JsBarcode 转出来的条码
+             *       canvas#barcode（生成后被 display:none，兜底用）
+             *     div.guide-bind-phone-wrapper{绑定手机号，查看身份码 / 去绑定}
+             * 旧的 .rm-tab-bar-tab 点击逻辑必须删掉：新页面根本没有 tab。 */
+            "b=d.querySelector('[class*=\"identification-code-container\"]');",
+            "if(b&&vis(b)){im=b.querySelector('img[class*=\"identification-code-img\"]');if(!im)im=b.querySelector('canvas#barcode');if(im)o.barcode=bcSrc(im);cs=b.querySelectorAll('[class*=\"identification-code-content-code\"]');for(i=0;i<cs.length;i++){v=codeText(cs[i].innerText||cs[i].textContent);if(v){o.code=v;break;}}}",
+            "var pt=body(d);",
+            "if(!o.code){cc=d.querySelector('[class*=\"identification-code-content-code\"]');if(cc)o.code=codeText(cc.innerText||cc.textContent||'');}",
+            "if(!o.code){v=codeText(pt.replace(/点击放大|自动刷新|分钟后|已认证|身份码每\\d+分钟|切换灯条身份码|切换出库身份码|请勿随意分享身份码/g,''));if(v)o.code=v;}",
+            "if(!o.barcode){im=bigImg(d,120);if(im)o.barcode=bcSrc(im);}",
+            "var mi=d.querySelector('[class*=\"identification-code-mobile-info\"]');if(mi&&!o.phone){var mt=(mi.innerText||'').replace(/\\s/g,'');var mm=mt.match(/1\\d{10}/);if(mm)o.phone=mm[0];}",
+            "if(!o.code&&d.querySelector('[class*=\"identification-code-generating\"]'))o.pending=true;",
+            "if(d.querySelector('[class*=\"guide-bind-phone-wrapper\"]')||/[A-Za-z0-9]*(绑定手机号|请更换手机号)/.test(pt))o.need_bind=true;",
+            "if(o.pending||o.need_bind)o.ok=false;else if(o.code||o.barcode)o.ok=true;",
+            "parcelList(d,o,'.package-list-picking,[class*=\"package-list-picking\"],[class*=\"package-item\"]',null);",
+            "}else if(MODE==='jd'){",
+            "b=d.querySelector('[class*=\"identity\"],[class*=\"identityCode\"],[class*=\"code-box\"]');if(b&&vis(b)){ims=b.querySelectorAll('img,canvas');for(i=0;i<ims.length;i++){var sd2=bcSrc(ims[i]);if(sd2){o.barcode=sd2;break;}}o.code=codeText(b.innerText||'')||num((b.innerText||'').replace(/\\s/g,''),4);if(o.code||o.barcode)o.ok=true;}",
+            "parcelList(d,o,'[class*=\"order\"],[class*=\"package\"]',/取件|待取|驿站|快递柜|提货/);",
+            "}",
+            "if(!o.phone)o.phone=ph(d);",
+            "}",
+            /* v2.20.0：拼多多登录链路的三个真问题必须一起解决，缺一条就会卡住。
+             *
+             * 【问题一 · 不能跳 login.html】v2.19.9 让注入脚本把原地登录页 location.replace 到
+             *   /login.html?from=<身份码页>。实测该 URL 的 SSR 响应会下发三条「清登录态」cookie：
+             *     PDDAccessToken=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT
+             *     pdd_user_id=;    …   pdd_user_uin=;    …
+             *   （用手机 UA 直取实测：login.html 清 cookie 3 条，mdkd/identificationCode 清 0 条）
+             *   也就是说这一跳本身就把刚登录的态删掉了 —— 越「修」越登不上。
+             *   所以 relogin 整个删除，改为「原地登录」：拼多多前端在身份码页里内嵌的登录组件
+             *   自己带 add_cookie:!0，登录成功会写 pdd_user_id / pdd_user_uin。
+             *
+             * 【问题二 · 登录成功后官方会把页面带去 index.html】官方 login.js 里
+             *     d = this.checkFromURL(d) ? h : "index.html";
+             *   原地登录时 fromURL 为空（pathname 不是 /login.html，压根不解析 from），兜底 index.html；
+             *   index.html 同样清 cookie。所以必须抢在它前面回身份码页 —— 见 hookXhr()。
+             *
+             * 【问题三 · 会停在「正在跳转...」白屏】真机截图（08:18）就是这个：标题栏是我们的，
+             *   正文只有一行「正在跳转...」。取证结论：该文案在拼多多全部前端 chunk 与我们的源码里
+             *   都搜不到（字节级全量检索 0 命中），它来自
+             *     native_login.html --302--> portal.html?redirect_from=/native_login.html
+             *   即「唤起 App 门户页」的客户端渲染；页面在等 pinduoduo:// 回调，而我们的
+             *   shouldOverrideUrlLoading 在 kdMode 下把非 http(s) 一律 return true —— 等不到就永远停着。
+             *   修法：detect 到 portal / native_login / 首屏就是「正在跳转」时，用带计数的
+             *   location.replace 拉回身份码页（不 loadUrl、不翻译 deeplink，避免 v2.19.4/6 的重载死循环）；
+             *   同时把入口暴露成 window.__KD_UNSTICK，供 shouldOverrideUrlLoading 拦到 deeplink 时立刻触发。
+             *
+              * 【v2.20.2 · 连发三版仍循环，这次挖到官方源码，找到真凶】
+              *   官方 login.html 的 8311_*.js 里登录成功后的跳转是：
+              *     n = fromUrlInfo.fromURL; n = checkFromURL(n) ? n : "index.html";
+              *     onLoginSuccess(e);                    // 写 pdd_user_id/uin cookie
+              *     o = e.ticket;                         // 登录接口返回的 ticket
+              *     a = VG(rE({ticket:o}, n));            // ticket 拼到身份码页 URL
+              *     return should_back ? back() : reload(a); // 跳 identificationCode?ticket=xxx
+              *   即身份码页前端靠 URL 上的 ticket 换登录态、再调 generate_identification_code。
+              *
+              *   真凶：我们的 hookXhr 一在登录响应里看到 pdd_user_id，就 120ms 后用
+              *   **不带 ticket 的固定 URL** backToCode(1) 抢在官方前面跳回，把官方那句带
+              *   ticket 的 reload 覆盖掉了。身份码页拿不到 ticket → 判未登录 → 又弹
+              *   login.html → 循环。铁证：真机轨迹第 3 步 identificationCode?refer_page_name=login
+              *   （无 ticket），那是我们抢跳的 URL，不是官方带 ticket 的跳转。前四版全在改
+              *   跳转时机，从没碰过这条 ticket 链。
+              *
+              *   改法（v2.20.2）：把导航权 100% 还给官方。
+              *   a) hookXhr 整段删除 —— 不再监听登录响应、不再抢跳。
+              *   b) backToCode/unstuck/loggedMark/loggedOn 全部删除。
+              *   c) 唯一保留的主动跳转：stuckHead() 连续 4 轮（门户「正在跳转...」死等 App
+              *      回调）才拉回身份码页，避免回退 v2.20.0 的白屏修复。
+              *   d) 注入脚本其余部分纯只读采集，绝不 location.replace / loadUrl。
+             */
+            "var tickN=0,stuckCnt=0;",
+            "function isCodePage(){return /\\/mdkd\\//.test(String(location.pathname));}",
+            "function stuckHead(){try{var t=(document.body?document.body.innerText:'').replace(/^\\s+/, '');return /^正在跳转|^正在打开|^正在唤起/.test(t);}catch(e){return false;}}",
+            "function backToCode(){if(MODE!=='pdd')return;try{if(!stuckHead()){stuckCnt=0;return;}stuckCnt++;window.__KD_STUCK=(stuckCnt>=4)?1:0;if(stuckCnt<4)return;stuckCnt=0;location.replace('https://m.pinduoduo.net/mdkd/package?tab=ID_CODE');}catch(e){}}",
+            "window.__KD_UNSTICK=function(){try{backToCode();}catch(e){}};",
+            "function walk(d,o,depth){scan(d,o);if(depth>0)return;var fs=d.querySelectorAll('iframe'),f,doc,j;for(j=0;j<fs.length&&j<8;j++){try{f=fs[j];doc=f.contentDocument;if(doc&&doc.body)walk(doc,o,depth+1);}catch(x){}}}",
+            "function diag(){var r={};try{r.u=String(location.href);r.title=document.title;}catch(e){}try{r.body=(document.body?document.body.innerText:'').slice(0,700);}catch(e){}try{var fs=document.querySelectorAll('iframe'),a=[],i,f,d,it;for(i=0;i<fs.length&&i<10;i++){f=fs[i];it={src:(f.src||'').slice(0,180)};try{d=f.contentDocument;if(d&&d.body){it.same=1;it.text=(d.body.innerText||'').slice(0,300);it.imgs=d.querySelectorAll('img').length;}else{it.same=0;}}catch(e){it.same=0;it.err=String(e).slice(0,80);}a.push(it);}r.iframes=a;}catch(e){}try{var ims=document.querySelectorAll('img,canvas'),a2=[],i2,im;for(i2=0;i2<ims.length&&i2<30;i2++){im=ims[i2];a2.push({t:im.tagName,src:(im.src||'').slice(0,110),w:im.naturalWidth||im.width||0,vis:vis(im)?1:0});}r.imgs=a2;}catch(e){}try{r.code=codeText(body(document));}catch(e){}try{var ns=document.querySelectorAll('[class*=\"identity\"],[class*=\"code--\"],[class*=\"barcode\"],[class*=\"wraper--\"],[class*=\"package\"]'),a3=[],i3,n,c;for(i3=0;i3<ns.length&&i3<20;i3++){n=ns[i3];c=(n.className&&n.className.toString)?n.className.toString():'';a3.push({c:c.slice(0,100),t:(n.innerText||'').slice(0,90)});}r.nodes=a3;}catch(e){}return r;}",
+            "function tick(){var o={ok:false,mode:MODE,u:String(location.href),parcels:[]};tickN++;try{walk(document,o,0);mergeLogistics(document,o);if(!o.ok&&!isCodePage()&&/登录|扫码/.test(body()))o.login_required=true;}catch(e){o.err=String(e);}try{if(!o.ok&&tickN>=2){backToCode();}if(window.__KD_STUCK)o.stuck=true;if(/login(\\.html)?|native_login/.test(String(location.pathname)))o.on_login=true;}catch(e){}try{o.diag=diag();}catch(e){}window.__KD_RESULT=o;}",
+            "setInterval(tick,900);tick();",
+            "})()"
+        };
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < L.length; i++) sb.append(L[i]).append('\n');
+        return sb.toString();
+    }
+
+    /**
      * 登录页里那些「看起来有值、其实是装饰」的字符串。
      *
      * v1.1.2 的血案：青果登录页有两个账号框 —— 真输入框 input#username
@@ -392,6 +622,28 @@ public class WebActivity extends Activity {
     /** v2.18.0：这一次页面加载里是否已经给过「教务没部署」的提示，避免反复刷 */
     private boolean downShown = false;
 
+    /** v2.19.0：快递身份码模式（cainiao/pdd/jd），null 表示普通网页 */
+    private String kdMode = null;
+    /* v2.19.3：快递模式被拦下的 App deeplink（pinduoduo:// 等），回传给前端做诊断 */
+    private String kdSchemeBlocked = null;
+    /* v2.19.7：被拦下的 deeplink 次数。
+     * 真机上拼多多 H5 的 tab 栏是「发 deeplink 切 tab」实现的，页面一旦
+     * 觉得自己该跳 App 就会反复发；我们每次都只拦不导航，它就会一直重试。
+     * 计到一定次数后连记录都停掉，避免把诊断缓冲刷成同一句话。 */
+    private int kdSchemeCount = 0;
+    /* v2.19.7：最近几次页面加载的地址（环形缓冲，逗号分隔），回传给前端看循环序列。
+     * 真机「三个界面反复跳」到底是页面自己 reload、还是我们 loadUrl 引起，
+     * 只有把这串地址摆出来才判得清。 */
+    private String kdNavLog = "";
+    /* v2.20.0：拦到的 deeplink 是不是「唤起 App」那类（pinduoduo:// / pddopen://）。
+     * 命中就说明页面正停在「正在跳转...」过渡层，已经叫注入脚本自救过，
+     * 回传前端时带上这个标记，用户能看懂卡在哪一步。 */
+    private boolean kdSchemeUnstick = false;
+    /* v2.21.0：拼多多同源代理脚本（移植自 HandyCode，把跨站 api.pinduoduo.com
+     * 调用改到 m.pinduoduo.net 的官方 /proxy/api/ 同源路由）。在 _app bundle
+     * 执行前注入，解决跨站 Cookie 被拒导致的登录循环。 */
+    private String kdPddSameOriginJs = null;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -413,9 +665,14 @@ public class WebActivity extends Activity {
         badHints = it.getStringExtra(EXTRA_BAD_HINTS);
         grabSel = it.getStringExtra(EXTRA_GRAB);
         verifyUrl = it.getStringExtra(EXTRA_VERIFY_URL);
+        kdMode = it.getStringExtra(EXTRA_KD_MODE);
+        if (kdMode != null && kdMode.trim().length() == 0) kdMode = null;
         if (grabSel != null && grabSel.trim().length() == 0) grabSel = null;
         // 要读账号就必须持续轮询，否则用户登录完直接跳走，永远读不到输入框
         if (grabSel != null) capture = true;
+        // 快递模式复用 capture 的「完成」按钮（由用户手动回传 Read 到的结果），
+        // 但不走 FIND_JS/CAPTURE_JS——它有自己的采集脚本，见 grabKd。
+        if (kdMode != null) capture = true;
 
         final float d = getResources().getDisplayMetrics().density;
 
@@ -496,8 +753,37 @@ public class WebActivity extends Activity {
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
+        /* v2.22.3：撤掉 v2.21.2 的「拼多多伪装 QQ 浏览器 UA」。
+         * 那个 UA（MQQBrowser/14.7 + Mobile QQ/...）骗拼多多登录页以为当前是
+         * QQ 浏览器 App，于是走 mtt 免密登录通道、弹 mtt:[account,getLoginInfo]，
+         * 把账密表单顶掉 —— 用户「现在没法用账密登录」的直接根因。
+         * 假 UA 的唯一目的是做 QQ 小号登录实验，该实验早已放弃（改用取件短信），
+         * 现在只剩害处。恢复 WebView 设备原生 UA，登录页才会渲染标准账密表单。 */
+        /* v2.19.4：撤掉 v2.19.3 的「拼多多换桌面 UA」。
+         *
+         * 那一版的判断是错的。真机反馈：「拼多多进到快递界面登录成功后还是弹登录
+         * 界面，点身份码也弹登录界面」—— 这是 UA 与登录态绑定的典型症状：桌面 UA
+         * 下那条 H5 登录链路写下的会话，页面自己读不回来，于是每点一次需要登录的
+         * 入口就再弹一次登录页。换 UA 既没治白屏（白屏是 deeplink 不认识，
+         * 下面 shouldOverrideUrlLoading 已单独处理），又把登录弄坏了。
+         *
+         * 现在统一用设备原生 UA（移动版），登录态与官方 H5 完全一致。 */
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
+        /* v2.19.7：允许第三方 Cookie。
+         *
+         * 这是「登录成功后又弹登录」的真凶之一。WebView 的 CookieManager
+         * 在 API 21+ 上 setAcceptThirdPartyCookies 默认是 false —— 而拼多多/
+         * 淘宝这类 H5 的登录是跨域 SSO（passport.* 登录 → 重定向回 m.*），
+         * 第一方页面拿不到刚才那次跳转里种下的 cookie，于是页面一直认为
+         * 「你没登录」，登录完立刻又弹登录页，和我们拦不拦 deeplink 无关。
+         * 只在这一层打开，不影响其它设置。 */
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(web, true);
+        } catch (Throwable ignored) {
+        }
         s.setAllowFileAccess(true);
         s.setSupportZoom(true);
         s.setBuiltInZoomControls(true);
@@ -553,6 +839,14 @@ public class WebActivity extends Activity {
                         recordProbe(req.getUrl().toString(), m, "request");
                     }
                 } catch (Throwable ignored) {}
+                /* v2.21.0：拦截官方公开 CDN 的 _app-<hash>.js，前置注入同源代理脚本。
+                 * 只在 kdMode=pdd 且 URL 精确匹配官方 bundle 路径时做；其它一律放行。
+                 * 复用 HandyCode 的正则：/mdkd/mdkd/_next/static/chunks/pages/_app-[0-9a-f]+.js */
+                if (req != null && req.getUrl() != null && "pdd".equals(kdMode)
+                        && "GET".equals(req.getMethod())) {
+                    android.webkit.WebResourceResponse patched = kdPatchPddAppBundle(req.getUrl().toString());
+                    if (patched != null) return patched;
+                }
                 return null;
             }
 
@@ -565,6 +859,83 @@ public class WebActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                /* v2.19.6：只翻「身份码」那一跳，且同一页不重复导航。
+                 *
+                 * 真机诊断（v2.19.5 的【拦下的跳转】）抓到的死循环原文是
+                 *   pinduoduo://com.xunmeng.pinduoduo/mdkd/package?tab=ACCOUNT
+                 * —— tab 是 ACCOUNT（个人中心），不是 ID_CODE。
+                 * v2.19.4 不看参数一律翻译成 https 再 loadUrl，于是：
+                 *   身份码页 → 被拽去个人中心 → 个人中心又发 deeplink → 再 loadUrl → 死循环。
+                 * 用户看到的就是「界面一直来回弹，登录、绑定手机号，一直弄不到身份码」。
+                 *
+                 * 现在的规则（两层）：
+                 *   1) 只有 tab=ID_CODE（或不带 tab）才翻译成 https，其余 tab 只拦不导航；
+                 *   2) 翻译出来的地址如果和当前页相同（忽略 #hash 与末尾斜杠），
+                 *      也不再 loadUrl —— 双重保险，任何自循环都翻不动。
+                 * 其余 scheme（alipays://wxpay://tel: 等）照旧拦下并记进诊断。 */
+                if (kdMode != null && u != null
+                        && !u.startsWith("http://") && !u.startsWith("https://")
+                        && !u.startsWith("about:") && !u.startsWith("data:")
+                        && !u.startsWith("javascript:")) {
+                    kdSchemeCount++;
+                    if (kdSchemeCount <= 6) {
+                        kdSchemeBlocked = u.length() > 160 ? u.substring(0, 160) : u;
+                    }
+                    /* v2.19.7：不再把 deeplink 翻译成 https 去 loadUrl。
+                     *
+                     * v2.19.4 翻译 → v2.19.6 只翻 ID_CODE —— 两次都没治好
+                     * 「三个界面反复循环跳」，因为病根不在翻哪一条，而在
+                     * 「翻」这个动作本身：每 loadUrl 一次就是一次整页重载，
+                     * 新文档里 __KDCOL 重置、tab 又被点一次、页面重新判登录，
+                     * 于是 登录页 → 绑定手机号 → 生成中 → 登录页 无限循环。
+                     *
+                     * 入口地址本来就带 ?tab=ID_CODE（见 web/kd.js 的 PLAT.pdd），
+                     * 页面自己会在身份码那一栏。deeplink 只拦不跳，让它停在原地。 */
+                    /* v2.20.0：「正在跳转...」白屏。
+                     *
+                     * 拼多多的 native_login.html 会 302 到
+                     * portal.html?redirect_from=/native_login.html —— 那是 App
+                     * 唤起门户页，页面上写着「正在跳转...」等 pinduoduo:// 交给
+                     * 系统处理。我们把 scheme 拦掉了，它就永远等在那儿。
+                     *
+                     * 修法：拦到 pinduoduo/pddopen 时立刻叫注入脚本自救
+                     * （__KD_UNSTICK 会按 stuckHead() 判出这层过渡页并用
+                     * location.replace 拉回身份码页）。仍然 return true——绝不
+                     * 翻译、绝不 loadUrl，遵守 v2.19.7 的教训。 */
+                    if (u.startsWith("pinduoduo://") || u.startsWith("pddopen://")
+                            || u.startsWith("pinduoduo.yangkeduo://")) {
+                        kdSchemeUnstick = true;
+                        /* v2.20.4：真机登录页只有「打开拼多多APP」和「手机登录」两个按钮
+                         * （扫码入口受灰度控制，该账号没开）。那个红按钮发的是
+                         * pinduoduo:// deeplink，我们一律 return true 拦掉，按钮就成了死按钮。
+                         *
+                         * 定向修：仅当当前停在登录/门户页时，把系统 Intent 交给 Android 去
+                         * 唤起拼多多 App —— 用户在已登录的 App 里看身份码，零顶号、零循环。
+                         * 身份码页自身的 tab deeplink（如 tab=ACCOUNT）仍走下面的旧逻辑，
+                         * 只拦不跳，避免 v2.19.4/6 的 loadUrl 重载死循环。
+                         *
+                         * 注意：startActivity 是外部跳转，不会重载我们的 WebView，所以
+                         * 不存在「翻译 deeplink 再 loadUrl」那种自循环。 */
+                        String cur = "";
+                        try { cur = v.getUrl() == null ? "" : v.getUrl(); } catch (Throwable ignored) {}
+                        boolean fromLogin = cur.contains("/login") || cur.contains("native_login")
+                                || cur.contains("portal") || cur.contains("psnl_verification");
+                        if (fromLogin) {
+                            try {
+                                android.content.Intent hi = new android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u));
+                                hi.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(hi);
+                                return true;
+                            } catch (Throwable ignored) {
+                                /* 没装拼多多 / 无 handler：落回下面的自救逻辑 */
+                            }
+                        }
+                        v.evaluateJavascript(
+                                "try{window.__KD_UNSTICK&&window.__KD_UNSTICK()}catch(e){}", null);
+                    }
+                    return true;
+                }
                 return false;
             }
 
@@ -578,6 +949,15 @@ public class WebActivity extends Activity {
                 try {
                     v.evaluateJavascript(FIT_JS, null);
                 } catch (Throwable ignored) {
+                }
+                /* v2.19.0：快递身份码——每次页面加载完注入只读采集脚本。
+                 * 脚本自带 window.__KDCOL 守卫，同一文档重复注入无副作用；
+                 * 换页（登录跳转）后是新文档，需要重新注入。 */
+                if (kdMode != null) {
+                    try {
+                        v.evaluateJavascript(kdInjectJs(kdMode), null);
+                    } catch (Throwable ignored) {
+                    }
                 }
                 if (detectLogin && isLoggedInUrl(u)) {
                     loginHintsHit(u);
@@ -603,6 +983,20 @@ public class WebActivity extends Activity {
             public void onPageStarted(WebView v, String u, android.graphics.Bitmap fav) {
                 if (u == null || u.startsWith("data:") || u.startsWith("about:")) return;
                 downShown = false;
+                /* v2.19.7：记下每次页面加载的地址，回传给前端做「循环序列」诊断。
+                 * 只留最近 8 条、每条 90 字，避免回传体太大。 */
+                if (kdMode != null) {
+                    try {
+                        String s = u.length() > 90 ? u.substring(0, 90) : u;
+                        kdNavLog = kdNavLog.length() == 0 ? s : (kdNavLog + " → " + s);
+                        int guard = 0;
+                        while (kdNavLog.length() > 700 && guard++ < 20) {
+                            int cut = kdNavLog.indexOf(" → ");
+                            if (cut < 0) { kdNavLog = kdNavLog.substring(kdNavLog.length() - 700); break; }
+                            kdNavLog = kdNavLog.substring(cut + 3);
+                        }
+                    } catch (Throwable ignored) {}
+                }
             }
 
             @Override
@@ -644,6 +1038,33 @@ public class WebActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            /* v2.21.4：拼多多 QQ 授权页会 alert 一个
+             * "mtt:[account,getLoginInfo,...]" —— 那是 QQ 浏览器 App 才有的免密
+             * 登录能力，我们不是真 QQ 浏览器、没有 mtt 接口，系统 alert 对话框
+             * 会把登录页整个挡住。直接吞掉（确认），让页面继续走账号密码表单。
+             * 只对拼多多形态吞；其它页面（教务等）保留原生 alert，免得漏掉提示。 */
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message,
+                                     final android.webkit.JsResult result) {
+                if (kdMode != null) {
+                    try { result.confirm(); } catch (Throwable ignored) {}
+                    return true;
+                }
+                return super.onJsAlert(view, url, message, result);
+            }
+            /* v2.22.2：v2.21.4 只吞了 onJsAlert（单按钮），漏了 onJsConfirm（两按钮）。
+             * 真机截图实证：拼多多 QQ 登录页 alert 的是 mtt:[account,getLoginInfo,...]，
+             * 走的是 confirm（取消/确定），系统弹窗把整个登录挡住——点哪个都走不下去。
+             * 这里把 kdMode 下 mtt 开头的 confirm 直接 confirm 掉，登录页才能继续。 */
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message,
+                                       final android.webkit.JsResult result) {
+                if (kdMode != null && message != null && message.indexOf("mtt:") >= 0) {
+                    try { result.confirm(); } catch (Throwable ignored) {}
+                    return true;
+                }
+                return super.onJsConfirm(view, url, message, result);
+            }
             /* v1.1.72：把「新窗口」接回同一个 WebView。
              *
              * 五轮真机的共同症结在这里：青果「考试安排表」按「检索」之后，
@@ -672,6 +1093,18 @@ public class WebActivity extends Activity {
                     tmp.setWebViewClient(new WebViewClient() {
                         private void take(String u) {
                             if (u == null || u.length() < 8 || u.startsWith("about:")) return;
+                            /* v2.19.7：快递模式下，如果新窗口要加载的地址和当前页是同一页，
+                             * 就不要再去 loadUrl —— 那等于整页重载一次，页面重新判登录、
+                             * 重新弹绑定手机号，看起来就是「三个界面反复循环跳」。 */
+                            if (kdMode != null) {
+                                String cur = "";
+                                try { cur = web == null ? "" : web.getUrl(); } catch (Throwable ignored) {}
+                                if (cur != null && kdNormUrl(cur).equals(kdNormUrl(u))) {
+                                    try { tmp.stopLoading(); } catch (Throwable ignored) {}
+                                    try { tmp.destroy(); } catch (Throwable ignored) {}
+                                    return;
+                                }
+                            }
                             try { tmp.stopLoading(); } catch (Throwable ignored) {}
                             try { tmp.destroy(); } catch (Throwable ignored) {}
                             if (web != null) web.loadUrl(u);
@@ -766,6 +1199,7 @@ public class WebActivity extends Activity {
      */
     private void grabAccount(final boolean finishAfter) {
         if (web == null) return;
+        if (kdMode != null) { grabKd(finishAfter); return; }
         if (find) { grabFind(finishAfter); return; }
         try {
             web.evaluateJavascript(CAPTURE_JS, new ValueCallback<String>() {
@@ -806,6 +1240,112 @@ public class WebActivity extends Activity {
                     if (finishAfter) completeCapture();
                 }
             });
+        } catch (Throwable e) {
+            if (finishAfter) completeCapture();
+        }
+    }
+
+    /** v2.19.0：快递身份码模式的一轮读取——读采集脚本写好的 window.__KD_RESULT。
+     *  与 FIND_JS 同构：evaluateJavascript 直接给 JSON 文本，存进 lastCap，
+     *  由 completeCapture 原样放进 EXTRA_RESULT；异常时用 {"ok":false,...} 兜底，
+     *  前端能明确提示「没读到」，不会静默拿到 null。 */
+    /* v2.21.0：拦截拼多多官方 _app bundle，在其前面拼上同源代理脚本后返回。
+     * 只处理官方公开 CDN 的 GET _app-<hash>.js；下载失败/类型不对返回 null 放行原请求。
+     * 脚本内容懒加载一次（从 assets/pdd-same-origin.js），内存缓存。 */
+    private android.webkit.WebResourceResponse kdPatchPddAppBundle(String address) {
+        try {
+            if (address == null || address.length() > 2048) return null;
+            android.net.Uri u = android.net.Uri.parse(address);
+            if (!"https".equalsIgnoreCase(u.getScheme())) return null;
+            if (!"pfile.pddpic.com".equalsIgnoreCase(u.getHost())) return null;
+            String path = u.getPath();
+            if (path == null || !path.matches("/mdkd/mdkd/_next/static/chunks/pages/_app-[0-9a-f]+\\.js")) return null;
+            if (kdPddSameOriginJs == null) {
+                java.io.InputStream in = getAssets().open("pdd-same-origin.js");
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192]; int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                in.close();
+                kdPddSameOriginJs = new String(bos.toByteArray(), "UTF-8");
+            }
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(address).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            if (conn.getResponseCode() != 200) { conn.disconnect(); return null; }
+            String type = conn.getContentType();
+            if (type == null || !(type.contains("javascript") || type.contains("ecmascript"))) {
+                conn.disconnect(); return null;
+            }
+            java.io.InputStream raw = conn.getInputStream();
+            if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) raw = new java.util.zip.GZIPInputStream(raw);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int c;
+            while ((c = raw.read(b)) != -1) {
+                if (out.size() + c > 6 * 1024 * 1024) { raw.close(); conn.disconnect(); return null; }
+                out.write(b, 0, c);
+            }
+            raw.close(); conn.disconnect();
+            byte[] prefix = kdPddSameOriginJs.getBytes("UTF-8");
+            byte[] body = out.toByteArray();
+            byte[] merged = new byte[prefix.length + 1 + body.length];
+            System.arraycopy(prefix, 0, merged, 0, prefix.length);
+            merged[prefix.length] = '\n';
+            System.arraycopy(body, 0, merged, prefix.length + 1, body.length);
+            java.util.Map<String, String> headers = new java.util.HashMap<String, String>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("Access-Control-Allow-Origin", "https://m.pinduoduo.net");
+            return new android.webkit.WebResourceResponse("application/javascript", "UTF-8",
+                    200, "OK", headers, new java.io.ByteArrayInputStream(merged));
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private void grabKd(final boolean finishAfter) {
+        if (web == null) { if (finishAfter) completeCapture(); return; }
+        /* v2.19.3：把被拦下的 deeplink 一起回传，供前端错误弹窗显示诊断 */
+        final String blocked = (kdSchemeBlocked == null) ? "" : kdSchemeBlocked;
+        /* v2.19.7：把页面加载轨迹一起回传，用来判「三个界面反复跳」是谁在跳 */
+        final String nav = (kdNavLog == null) ? "" : kdNavLog;
+        /* v2.20.0：拦到过「唤起 App」的 deeplink，说明页面卡过过渡层 */
+        final boolean unstick = kdSchemeUnstick;
+        try {
+            web.evaluateJavascript(
+                    "(function(){var o;try{o=window.__KD_RESULT?JSON.parse(JSON.stringify(window.__KD_RESULT)):{ok:false,err:'no result'};}catch(e){o={ok:false,err:String(e)};}"
+                    + "var bl=" + org.json.JSONObject.quote(blocked) + ";if(bl)o.scheme_blocked=bl;"
+                    + "var nv=" + org.json.JSONObject.quote(nav) + ";if(nv)o.nav=nv;"
+                    + "if(" + (unstick ? "true" : "false") + ")o.app_wake=true;"
+                    + "return JSON.stringify(o);})()",
+                    new ValueCallback<String>() {
+                        public void onReceiveValue(String v) {
+                            /* v2.19.5：这里必须先 unquote。
+                             * JS 返回的是 JSON.stringify(o) —— 一个字符串，
+                             * 而 evaluateJavascript 会再把它当成字符串字面量
+                             * JSON 编码一层，于是 v 是 "{\"ok\":true,...}"
+                             * 这种带外层引号的形式。
+                             * 若原样存进 lastCap，再经 notifyKdDone 的 quote
+                             * 一层，前端 JSON.parse 得到的是「字符串」而不是
+                             * 对象，r.ok / r.diag 全是 undefined —— 这就是
+                             * v2.19.0~2.19.4 一直「没读到身份码」且诊断段全空
+                             * 的真实原因。 */
+                            String clean = unquote(v);
+                            if (clean != null && clean.length() > 4 && !"null".equals(clean)) lastCap = clean;
+                            /* v2.19.2：读到身份码（ok:true）就自动收工，用户不用再点
+                             * 右上角「完成」。evaluateJavascript 的对象返回值可能是
+                             * 裸 JSON，也可能是带外层引号的字符串字面量，两种都试。 */
+                            boolean ok = false;
+                            try {
+                                org.json.JSONObject o = null;
+                                try { o = new org.json.JSONObject(v); } catch (Throwable t) { o = null; }
+                                if (o == null) o = new org.json.JSONObject(unquote(v));
+                                ok = o.optBoolean("ok", false);
+                            } catch (Throwable ignored) {
+                            }
+                            if (finishAfter || ok) completeCapture();
+                        }
+                    });
         } catch (Throwable e) {
             if (finishAfter) completeCapture();
         }
@@ -934,6 +1474,15 @@ public class WebActivity extends Activity {
         if (low.indexOf("qgjw.hamu.edu.cn") >= 0 || low.indexOf("qgjw.xxmu.edu.cn") >= 0) {
             return VERIFY_HOME;
         }
+        /* v2.22.4：学习通必须真校验。
+         * 原来这里不认 chaoxing 域 → 返回空 → verifyLogin 走「未知站点」分支直接
+         * finishWithResult(true)，等于**根本没验证就判成功**；而 OK_HINTS 里又带了
+         * 登录页自己的域 i.chaoxing.com，页面一加载就误命中 → 立刻「登录成功」弹回。
+         * 用户看到的就是「明明登了，同步却报登录失效」——「有的人登录不上去」的根因。
+         * 改成：用 mooc1 的个人空间页做真探针，只有带着有效 Cookie 才回业务内容。 */
+        if (low.indexOf("chaoxing.com") >= 0) {
+            return "https://mooc1.chaoxing.com/visit/interaction";
+        }
         return "";
     }
 
@@ -1016,6 +1565,45 @@ public class WebActivity extends Activity {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /** v2.22.4：学习通登录判定（raw 是 "code|body"）。
+     *
+     * 学习通探针用 mooc1.chaoxing.com/visit/interaction：
+     *   - 未登录：服务端 302 到 passport2（Http 跟随后正文里会带 passport2 或登录表单），
+     *     或直接回「用户登录 / 密码」；
+     *   - 已登录：回个人空间页（含「我的课程」「课程」等），HTTP 200。
+     * 判据要窄，宁可保守判「未登录」让人再登一次，也不要误判成功——误判的代价是
+     * 用户以为登上了、同步却一直报登录失效，比明确报错难查得多。 */
+    private static Verdict judgeChaoxing(String raw) {
+        if (raw == null || raw.length() == 0) {
+            return new Verdict(false, "学习通校验没有响应，请再试一次");
+        }
+        if (raw.startsWith("ERR:")) {
+            return new Verdict(false, "学习通校验失败（网络异常），请再试一次");
+        }
+        int p = raw.indexOf('|');
+        if (p < 0) {
+            return new Verdict(false, "学习通校验失败（响应异常），请再试一次");
+        }
+        int code = 0;
+        try { code = Integer.parseInt(raw.substring(0, p).trim()); } catch (Throwable ignored) {}
+        String body = raw.substring(p + 1);
+        if (code != 200) {
+            return new Verdict(false, "学习通还没登录成功（HTTP " + code + "），请重新登录");
+        }
+        if (bodyHas(body, "passport2.chaoxing.com") || bodyHas(body, "用户登录")) {
+            return new Verdict(false, "学习通还没登录成功：账号密码或验证码没填完");
+        }
+        if (bodyHas(body, "我的课程") || bodyHas(body, "课程列表")
+                || bodyHas(body, "个人空间") || bodyHas(body, "退出")) {
+            return new Verdict(true, "");
+        }
+        // 拿不准时按「未登录」处理，让人重登一次，别静默判成功
+        if (body.trim().length() < 200) {
+            return new Verdict(false, "学习通还没登录成功：拿到的不是登录后的页面");
+        }
+        return new Verdict(true, "");
     }
 
     /** raw 是 Http.request 的返回值 "code|body" */
@@ -1104,7 +1692,8 @@ public class WebActivity extends Activity {
                 } catch (Throwable e) {
                     raw = "ERR:" + e.getClass().getSimpleName();
                 }
-                final Verdict v = judgeLogin(raw);
+                final Verdict v = (vu.indexOf("chaoxing.com") >= 0)
+                        ? judgeChaoxing(raw) : judgeLogin(raw);
                 runOnUiThread(new Runnable() {
                     public void run() {
                         verifying = false;

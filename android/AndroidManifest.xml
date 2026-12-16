@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.xxmu.helper"
-    android:versionCode="21800"
-    android:versionName="2.18.0">
+    android:versionCode="22310"
+    android:versionName="2.23.1">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- v2.22.2：取件短信聚合——读本机取件通知短信，一次覆盖淘宝/拼多多/京东，
+         不依赖各平台登录态。用户主动点「读短信」才授权读取，只读取件相关短信。 -->
+    <uses-permission android:name="android.permission.READ_SMS" />
     <!-- 相机只用于扫饮水机二维码；没有相机的设备照样能装（用相册选图） -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
@@ -53,6 +56,15 @@
          拉起完美校园一直不跳转的根因）。这里显式声明要查的包。 -->
     <queries>
         <package android:name="com.newcapec.mobile.ncp" />
+        <!-- v2.20.3：拼多多身份码「用 App 看码」兜底要按包名/deeplink 拉起 -->
+        <package android:name="com.xunmeng.pinduoduo" />
+        <!-- v2.22.1：待取快递「去各 App 看」要按包名拉起淘宝/京东 -->
+        <package android:name="com.taobao.taobao" />
+        <package android:name="com.jingdong.app.mall" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="pinduoduo" />
+        </intent>
     </queries>
 
     <application

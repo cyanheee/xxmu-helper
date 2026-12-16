@@ -175,7 +175,14 @@ header[data-level="2"] ~ main .crumb{display:flex}
 /* 周次行：只在课表页显示 */
 .week-row{display:none;align-items:center;gap:6px;margin-top:10px}
 header[data-page="kb"] .week-row{display:flex}
-header:not([data-page="kb"]) .top-acts{display:none}
+/* v2.22.4：非课表页只藏「今天/空教室」，右上角设置齿轮始终显示（每页都能进设置） */
+header:not([data-page="kb"]) #today,
+header:not([data-page="kb"]) #btnFree{display:none}
+/* v2.22.4：顶栏三个图标钮（快递 / 设置 / 我的）统一方框样式 */
+#topSet,#topKd{display:flex;align-items:center;justify-content:center;padding:7px 9px;
+  border-radius:8px;border:1.5px solid var(--edge);background:var(--paper2);color:var(--ink);
+  line-height:1}
+#topSet svg,#topKd svg{width:16px;height:16px}
 .wkbtn{flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:0;
   background:var(--surface2);color:var(--fg2);font-size:19px;line-height:1;
   display:flex;align-items:center;justify-content:center}
@@ -1519,6 +1526,64 @@ html[data-theme="dark"]{
 .room-f{font-size:11.5px;color:var(--ok);font-weight:600;margin-top:5px}
 .free-acts{display:flex;gap:9px;margin:14px 0 2px}
 .free-acts .btn{flex:1}
+
+/* v2.23.0：空闲教室两个新视图 —— 按节看全楼 / 单间一周课表
+   颜色全走变量（浅色/深色/经典/NOVA 各自自动适配），不写裸色值。 */
+.free-views{margin:2px 0 10px}
+.free-views button{flex:1;font-weight:700}
+.free-back{width:auto;margin:0 0 10px;padding:8px 14px;font-size:12.5px}
+.free-legend{display:flex;gap:14px;align-items:center;margin:10px 2px 2px;
+  font-size:11.5px;color:var(--fg2);font-weight:600}
+.free-lg{display:inline-flex;align-items:center;gap:5px}
+.free-lg::before{content:'';width:11px;height:11px;border-radius:3px;
+  border:1px solid var(--line);background:var(--surface2)}
+.free-lg.free::before{background:var(--ok-bg);border-color:var(--ok-line)}
+.free-lg.busy::before{background:var(--danger-bg);border-color:var(--danger-line)}
+.free-lg.unk::before{background:var(--surface2);border-color:var(--line)}
+
+.free-board{display:flex;flex-direction:column;gap:9px;margin:2px 0 8px}
+.free-prow{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+  padding:9px 10px 10px}
+.free-phead{display:flex;align-items:baseline;gap:8px;margin:0 0 7px;flex-wrap:wrap}
+.free-pt{font-size:13px;font-weight:700;color:var(--fg)}
+.free-ptime{font-size:11px;color:var(--mute);font-variant-numeric:tabular-nums}
+.free-pstat{margin-left:auto;font-size:11px;color:var(--fg2);font-weight:600}
+.free-pcells{display:flex;flex-wrap:wrap;gap:5px}
+.free-pcell{flex:0 0 auto;min-width:42px;padding:4px 6px;border-radius:7px;
+  border:1px solid var(--line);font-size:11px;font-weight:600;line-height:1.3;
+  color:var(--fg);background:var(--surface2);font-variant-numeric:tabular-nums}
+.free-pcell.free{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.free-pcell.busy{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger)}
+.free-pcell.unk{background:var(--surface2);color:var(--mute);border-style:dashed}
+.free-pcell:active{transform:scale(.95)}
+
+.free-rhead{margin:2px 2px 8px}
+.free-rname{font-size:20px;font-weight:800;color:var(--fg);letter-spacing:-.2px;
+  font-variant-numeric:tabular-nums}
+.free-rmeta{font-size:11.5px;color:var(--mute);margin-top:2px}
+
+.free-wk{display:flex;flex-direction:column;gap:4px;margin:4px 0 6px}
+.free-wkrow{display:flex;align-items:center;gap:4px}
+.free-wkhead{font-size:11px;color:var(--fg2);font-weight:700}
+.free-wkpt{flex:0 0 34px;font-size:11px;color:var(--fg2);font-weight:700;
+  text-align:center;font-variant-numeric:tabular-nums}
+.free-wkday{flex:1 1 0;text-align:center;font-size:11px;color:var(--fg2)}
+.free-wkday.on{color:var(--accent);font-weight:800}
+.free-wkcell{flex:1 1 0;text-align:center;font-size:11px;font-weight:700;
+  padding:5px 0;border-radius:6px;border:1px solid var(--line);
+  color:var(--fg);background:var(--surface2)}
+.free-wkcell.free{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.free-wkcell.busy{background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger)}
+.free-wkcell.unknown{background:var(--surface2);color:var(--mute);border-style:dashed}
+/* v2.23.1：从课表点某一节进来时，把那一节高亮出来 */
+.free-prow.focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.free-prow.focus .free-pt{color:var(--accent)}
+/* v2.23.1：选教室看一周 —— room-card 做成按钮时的复位 */
+button.pick-room{appearance:none;-webkit-appearance:none;font:inherit;text-align:left;
+  color:inherit;width:100%;cursor:pointer}
+button.pick-room:active{transform:scale(.98)}
+/* v2.23.1：课表空白格可点（点一下看这节空教室） */
+#grid .cell{cursor:pointer}
 
 
 /* ============================================================

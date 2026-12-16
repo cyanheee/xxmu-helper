@@ -42,8 +42,29 @@ const CX = (() => {
 
   const K_HW = 'xxmu_cx_homework';
   const K_AT = 'xxmu_cx_at';
+  /* v2.23.1：登录失效标记。CookieManager 里通常留着登录过的 cookie，
+   * `hasCookieFor` 只看字符串长度 ≥20，cookie 早就过期了它也照旧返回 true。
+   * 结果：界面一直显示「已登录」、把「登录学习通」按钮藏起来；用户点刷新
+   * 报「登录已失效，点下面的按钮重新登录」，可那个按钮根本不在。
+   * 现在 sync 拿到 needLogin 就写这个标记，loggedIn() 见到它按未登录算，
+   * 连接卡自动露出登录按钮；重新登录成功（__onCxDone）时清掉。 */
+  const K_DEAD = 'xxmu_cx_dead';
 
   const hasHost = () => typeof Host !== 'undefined' && Host;
+
+  function markDead(v) {
+    try {
+      if (hasHost() && Host.setPref) Host.setPref(K_DEAD, v ? '1' : '');
+      else if (v) try { localStorage.setItem(K_DEAD, '1'); } catch (e0) {}
+      else try { localStorage.removeItem(K_DEAD); } catch (e1) {}
+    } catch (e) {}
+  }
+  function isDead() {
+    try {
+      if (hasHost() && Host.getPref) return Host.getPref(K_DEAD) === '1';
+      return localStorage.getItem(K_DEAD) === '1';
+    } catch (e) { return false; }
+  }
 
   /* ---------------- 状态口径 ---------------- */
 
@@ -115,6 +136,7 @@ const CX = (() => {
 
   function loggedIn() {
     try {
+      if (isDead()) return false;
       return hasHost() && Host.hasCookieFor
         ? !!Host.hasCookieFor(HOST + '/')
         : false;
@@ -474,6 +496,7 @@ const CX = (() => {
    */
   function sync(onStep) {
     const step = typeof onStep === 'function' ? onStep : function () {};
+    const failLogin = (msg) => { markDead(true); return { ok: false, error: msg, needLogin: true }; };
     return new Promise((resolve) => {
       if (!hasHost()) { resolve({ ok: false, error: '需要在 App 内使用' }); return; }
       if (!loggedIn()) { resolve({ ok: false, error: '学习通还没登录', needLogin: true }); return; }
@@ -484,10 +507,10 @@ const CX = (() => {
         const b = body(raw);
         if (!b.ok) { resolve({ ok: false, error: b.error }); return; }
         const dead = deadCheck(b.text);
-        if (dead) { resolve({ ok: false, error: dead, needLogin: true }); return; }
+        if (dead) { resolve(failLogin(dead)); return; }
 
         const pr = parseCourses(b.text);
-        if (!pr.ok) { resolve({ ok: false, error: pr.error, needLogin: /登录/.test(pr.error) }); return; }
+        if (!pr.ok) { resolve(pr.error && /登录/.test(pr.error) ? failLogin(pr.error) : { ok: false, error: pr.error }); return; }
         if (!pr.courses.length) {
           resolve({ ok: false, error: '账号里没有课程（可能是新学期还没开课）' });
           return;
@@ -507,6 +530,7 @@ const CX = (() => {
               if (Host.setPref) Host.setPref(K_HW, JSON.stringify(data));
               if (Host.setPref) Host.setPref(K_AT, String(data.synced_at));
             } catch (e) {}
+            markDead(false);
             resolve({ ok: true, data: data });
             return;
           }
@@ -518,7 +542,7 @@ const CX = (() => {
             const b2 = body(raw2);
             if (!b2.ok) { errors.push({ course: c.name, error: b2.error }); done++; next(); return; }
             const dead2 = deadCheck(b2.text);
-            if (dead2) { resolve({ ok: false, error: dead2, needLogin: true }); return; }
+            if (dead2) { resolve(failLogin(dead2)); return; }
 
             const jobs = [];
 
@@ -613,6 +637,7 @@ const CX = (() => {
   function logout() {
     try {
       if (hasHost() && Host.clearCookieFor) Host.clearCookieFor(HOST + '/');
+      markDead(false);
       if (hasHost() && Host.setPref) Host.setPref(K_HW, '');
       /* v1.1.8：K_AT（上次同步时间）也要清。
        * 原来只清作业缓存，时间戳留着 —— 界面上就不再是「没同步过」，
@@ -632,7 +657,8 @@ const CX = (() => {
     pickStatus, wordIn, stripTags, diag, diagReset,
     OPEN_WORDS, DONE_WORDS, NOTSTART_WORDS,
     readErr: () => LAST_READ_ERR,
-    LOGIN_URL, K_HW, K_AT,
+    markAlive: () => markDead(false),
+    LOGIN_URL, K_HW, K_AT, K_DEAD,
   };
 })();
 
@@ -644,6 +670,7 @@ const CX = (() => {
  */
 window.__onCxDone = function (ok, acct) {
   if (ok) {
+    try { if (typeof CX !== 'undefined' && CX.markAlive) CX.markAlive(); } catch (e) {}
     let chk = { ok: true, unknown: true, acct: '' };
     try {
       if (typeof LICENSE !== 'undefined' && LICENSE.noteCxAccount) {
