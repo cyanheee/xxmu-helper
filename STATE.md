@@ -1,7 +1,7 @@
 # 河医大助手 · 当前状态（STATE）
 
 > 自动生成，**别手改**。重新生成：`python tools/state.py`。
-> 生成时间：2026-12-16 11:33
+> 生成时间：2026-12-16 11:51
 > 接手一个会话时只读这一页；架构与踩坑细节见 [HANDOFF.md](HANDOFF.md)，
 > 历史每一版改了什么见 [docs/handoff/changelog.md](docs/handoff/changelog.md)，
 > 待办见 [docs/handoff/todo.md](docs/handoff/todo.md)。
@@ -34,58 +34,38 @@
 
 | 字段 | 值 |
 |---|---|
-| latest.version | **2.18.0** |
-| latest.code | 21800 |
-| latest.size | 1085942 |
-| latest.sha256 | `d31aa9230056e2de` |
-| latest.url | https://www.xxmuhelper.top/v1/apk?v=d31aa9230056 |
-| apk.name（blob 里实际的包） | xxmu-helper-v2.18.0.apk |
+| latest.version | **2.23.1** |
+| latest.code | 22310 |
+| latest.size | 1131127 |
+| latest.sha256 | `3e254f4eebcadf4e` |
+| latest.url | https://www.xxmuhelper.top/v1/apk?v=3e254f4eebca |
+| apk.name（blob 里实际的包） | xxmu-helper-v2.23.1.apk |
 | min.code（强制淘汰线） | 0 |
 | enforceVer | False |
 | updPolicy | nag |
 | qq | 1097668324 |
 | maxDev | 3 |
 
-> 线上 latest 与本地最新的包**不是同一个**（sha 不同）。
-
-> 本地已到 **2.23.1**，线上还是 **2.18.0** —— 新版本**还没发**。
-> （用户说「继续写」不等于授权发布；只有说「上线/发版/发布」才切 latest。）
+> 线上 latest 与本地最新的包**字节一致**：发过了，不用再发。
 
 ## 4. 仓库位置
 
 | 项 | 值 |
 |---|---|
-| 分支 | main @ `525d608` |
-| 远程 main（API 实读） | `525d608` |
-| 与远程内容 | **不一致**（逐文件比 1103 个 blob sha：不一致 16 / 远程多出 0；STATE.md 自指，不计入） |
-| 未提交改动 | 104 个文件 |
+| 分支 | main @ `1ec9b00` |
+| 远程 main（API 实读） | `1ec9b00` |
+| 与远程内容 | **一致**（逐文件比 1442 个 blob sha：不一致 0 / 远程多出 0；STATE.md 自指，不计入） |
+| 未提交改动 | 0 个文件 |
 
 最近提交：
 
 ```
+1ec9b00 release: v2.23.1 (code 22310)
 525d608 release: v2.18.0 (code 21800)
 41c5143 release: v2.16.0 (code 21600)
 eac534c release: v1.1.97 (code 1197)
 e52c768 release: v1.1.82 (code 1182)
 da9980e release: v1.1.81 (code 1181)
-22d37ee release: v1.1.80 (code 1180)
-```
-
-未提交：
-
-```
-MM STATE.md
-MM android/AndroidManifest.xml
-MM android/src/com/xxmu/helper/MainActivity.java
-MM android/src/com/xxmu/helper/WebActivity.java
-A  deliverables/real-kd-tab-v2.19.0.png
-A  deliverables/xxmu-helper-v2.19.0.apk
-A  design/sketch/KD-TAB-PROPOSAL.md
-A  design/sketch/_real_kd_shot.js
- M design/sketch/_shot_freetool.js
-A  design/sketch/_shot_kd.js
-A  design/sketch/shots/kd-bind-classic-dark.png
-A  design/sketch/shots/kd-bind-classic-light.png
 ```
 
 ## 5. 常用命令（复制即用）
