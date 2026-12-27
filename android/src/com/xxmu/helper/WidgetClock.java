@@ -22,6 +22,14 @@ public final class WidgetClock {
     public static final int NOW = 1;
     public static final int DONE = 2;
 
+    static int week(long days) { return (int) Math.floorDiv(days, 7L) + 1; }
+
+    static int window(int[] ends, int[] lasts, int now, int size) {
+        int first = 0;
+        while (first < lasts.length && seg(ends, lasts[first]) >= 0 && seg(ends, lasts[first]) <= now) first++;
+        return Math.max(0, Math.min(first - 1, lasts.length - size));
+    }
+
     private WidgetClock() { }
 
     /** "08:00" → 480；"8:00" 也行；认不出返回 -1。 */
@@ -101,7 +109,7 @@ public final class WidgetClock {
         int a = seg(st, first);
         int b = seg(en, last);
         if (a < 0 || b < 0 || nowMin < 0) return UNKNOWN;
-        if (nowMin > b) return DONE;
+        if (nowMin >= b) return DONE;
         if (nowMin >= a) return NOW;
         return TODO;
     }

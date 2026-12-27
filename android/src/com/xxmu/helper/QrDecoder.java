@@ -63,7 +63,7 @@ public final class QrDecoder {
         if (bmp == null || bmp.isRecycled()) return null;
         try {
             int w = bmp.getWidth(), h = bmp.getHeight();
-            if (w <= 0 || h <= 0) return null;
+            if (w <= 0 || h <= 0 || (long) w * h > 4000000) return null;
             int[] px = new int[w * h];
             bmp.getPixels(px, 0, w, 0, 0, w, h);
             return decodePixels(px, w, h);
@@ -160,11 +160,11 @@ public final class QrDecoder {
      */
     private static int[] brightBox(int[] p, int w, int h) {
         int[] hist = new int[256];
-        int[] lum = new int[p.length];
+        byte[] lum = new byte[p.length];
         for (int i = 0; i < p.length; i++) {
             int v = p[i];
             int y = (((v >> 16) & 255) * 77 + ((v >> 8) & 255) * 151 + (v & 255) * 28) >> 8;
-            lum[i] = y;
+            lum[i] = (byte) y;
             hist[y]++;
         }
         int total = p.length, acc = 0, thr = 200;
@@ -176,7 +176,7 @@ public final class QrDecoder {
         for (int y = 0; y < h; y++) {
             int row = y * w;
             for (int x = 0; x < w; x++) {
-                if (lum[row + x] >= thr) {
+                if ((lum[row + x] & 255) >= thr) {
                     if (x < minX) minX = x;
                     if (x > maxX) maxX = x;
                     if (y < minY) minY = y;

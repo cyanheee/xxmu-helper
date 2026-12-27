@@ -46,7 +46,7 @@ public class ApkProvider extends ContentProvider {
     static File fileFor(Context ctx, Uri uri) {
         if (uri == null) return null;
         String name = uri.getLastPathSegment();
-        if (name == null || name.length() == 0) return null;
+        if (!"update.apk".equals(name)) return null;
         if (name.contains("..") || name.contains("/") || name.contains("\\")) return null;
         File dir = new File(ctx.getCacheDir(), DIR);
         File f = new File(dir, name);

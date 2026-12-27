@@ -201,8 +201,7 @@ public class WebActivity extends Activity {
     private static final String CAPTURE_JS =
             "JSON.stringify({u:String(location.href),"
             + "t:(function(){try{return localStorage.getItem('token')"
-            + "||localStorage.getItem('TOKEN')||''}catch(e){return ''}})(),"
-            + "ls:(function(){try{return JSON.stringify(localStorage)}catch(e){return '{}'}})()})";
+            + "||localStorage.getItem('TOKEN')||''}catch(e){return ''}})()})";
 
     /**
      * v1.1.69：把当前页 + 递归到的每个 <frame>/<iframe> 的正文、表格、
@@ -609,7 +608,27 @@ public class WebActivity extends Activity {
      * 已经不存在，读出来必是空串。所以每轮轮询只要读到非空值就留下来，
      * 最后随结果一起交回。
      */
-    private String lastUn = "";
+    public static final String EXTRA_LOGIN_MODE = "loginMode";
+    public static final String EXTRA_LOGIN_STATUS = "loginStatus";
+    private boolean loginMode, paused, verified;
+    private int navSeq;
+    private String initialUrl, confirmedAccount = "";
+
+    private boolean allowedPage(String url) {
+        String origin = OriginPolicy.origin(url);
+        if (origin.isEmpty()) return false;
+        if (!capture && !loginMode) return true;
+        String group = OriginPolicy.business(initialUrl);
+        if (group.isEmpty()) return false;
+        if (kdMode != null && !group.matches("(pinduoduo|yangkeduo|jd|taobao|cainiao|kuaidi100)\\.com")) return false;
+        String next = OriginPolicy.business(url);
+        return group.equals(next) || (group.matches("(pinduoduo|yangkeduo)\\.com")
+                && next.matches("(pinduoduo|yangkeduo)\\.com"));
+    }
+
+    private boolean stale(int seq) {
+        return seq != navSeq || paused || finishedOk || web == null || !allowedPage(web.getUrl());
+    }
 
     /** v1.1.90：真校验的探测地址。null=按域名推导，""=不校验（保持旧行为） */
     private String verifyUrl = null;
@@ -669,7 +688,10 @@ public class WebActivity extends Activity {
         if (kdMode != null && kdMode.trim().length() == 0) kdMode = null;
         if (grabSel != null && grabSel.trim().length() == 0) grabSel = null;
         // 要读账号就必须持续轮询，否则用户登录完直接跳走，永远读不到输入框
-        if (grabSel != null) capture = true;
+        initialUrl = url;
+        loginMode = it.getBooleanExtra(EXTRA_LOGIN_MODE, detectLogin);
+        if (loginMode) { capture = false; grabSel = null; }
+        else if (grabSel != null) capture = true;
         // 快递模式复用 capture 的「完成」按钮（由用户手动回传 Read 到的结果），
         // 但不走 FIND_JS/CAPTURE_JS——它有自己的采集脚本，见 grabKd。
         if (kdMode != null) capture = true;
@@ -706,6 +728,8 @@ public class WebActivity extends Activity {
                 LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
 
         titleView = new TextView(this);
+        titleView.setTextColor(0xff202124);
+        close.setTextColor(0xff202124);
         titleView.setText(title == null ? "" : title);
         titleView.setTextSize(14);
         titleView.setSingleLine(true);
@@ -936,12 +960,15 @@ public class WebActivity extends Activity {
                     }
                     return true;
                 }
-                return false;
+                if (allowedPage(u)) return false;
+                toastToUser("这个地址不属于当前服务，已停止跳转");
+                return true;
             }
 
             @Override
             public void onPageFinished(WebView v, String u) {
-                /* v1.1.38：先纠正桌面版页面的宽度，再判登录。
+                if (paused || !allowedPage(u) || !u.equals(v.getUrl())) return;
+                /* 先纠正桌面版页面的宽度，再判登录。
                  * 青果登录页 760px 宽的表单在 412px 视口里被推到屏幕外，
                  * 用户看不到账号密码框（详见 FIT_JS 注释）。
                  * 走 evaluateJavascript 而不是注入 <meta>：页面已经加载完，
@@ -981,7 +1008,11 @@ public class WebActivity extends Activity {
              */
             @Override
             public void onPageStarted(WebView v, String u, android.graphics.Bitmap fav) {
-                if (u == null || u.startsWith("data:") || u.startsWith("about:")) return;
+                navSeq++;
+                verifyFail = 0;
+                verifying = false;
+                lastCap = null;
+                if (!allowedPage(u)) { if (!downShown) v.stopLoading(); return; }
                 downShown = false;
                 /* v2.19.7：记下每次页面加载的地址，回传给前端做「循环序列」诊断。
                  * 只留最近 8 条、每条 90 字，避免回传体太大。 */
@@ -1107,7 +1138,7 @@ public class WebActivity extends Activity {
                             }
                             try { tmp.stopLoading(); } catch (Throwable ignored) {}
                             try { tmp.destroy(); } catch (Throwable ignored) {}
-                            if (web != null) web.loadUrl(u);
+                            if (web != null && allowedPage(u)) web.loadUrl(u);
                         }
                         @Override
                         public boolean shouldOverrideUrlLoading(WebView v, String u) {
@@ -1141,7 +1172,13 @@ public class WebActivity extends Activity {
         web.setDownloadListener(new android.webkit.DownloadListener() {
             public void onDownloadStart(String u, String userAgent,
                     String contentDisposition, String mimetype, long contentLength) {
-                try { if (probe) recordProbe(u, "GET", "download"); } catch (Throwable ignored) {}
+                if (probe) { recordProbe(u, "GET", "download"); return; }
+                if (OriginPolicy.origin(u).isEmpty()) { toastToUser("请在原网站打开此下载"); return; }
+                new android.app.AlertDialog.Builder(WebActivity.this).setMessage("用浏览器下载这个文件？可能需要重新登录。")
+                        .setNegativeButton("取消", null).setPositiveButton("打开浏览器", new android.content.DialogInterface.OnClickListener() { public void onClick(android.content.DialogInterface d, int w) {
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u))); }
+                            catch (Exception e) { toastToUser("没有可用的浏览器"); }
+                        } }).show();
             }
         });
 
@@ -1157,9 +1194,8 @@ public class WebActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
+        if (!allowedPage(url)) { toastToUser("当前服务不支持这个地址"); finishWithResult(false); return; }
         web.loadUrl(url);
-
-        if (capture) startCapturePolling();
     }
 
     // ------------------------------------------------------------ 抓取态
@@ -1198,32 +1234,19 @@ public class WebActivity extends Activity {
      * JSON 字符串转给上层，往里塞字段会牵连上层解析；账号只要一个裸值。
      */
     private void grabAccount(final boolean finishAfter) {
-        if (web == null) return;
+        final int seq = navSeq;
+        if (stale(seq)) return;
         if (kdMode != null) { grabKd(finishAfter); return; }
         if (find) { grabFind(finishAfter); return; }
         try {
             web.evaluateJavascript(CAPTURE_JS, new ValueCallback<String>() {
                 public void onReceiveValue(String v) {
+                    if (stale(seq)) return;
                     if (v != null && v.length() > 4 && !"null".equals(v)) lastCap = v;
-                    if (grabSel == null) { afterRead(finishAfter); return; }
-                    try {
-                        web.evaluateJavascript(buildGrabJs(grabSel), new ValueCallback<String>() {
-                            public void onReceiveValue(String iv) {
-                                String s = unquote(iv);
-                                /* 第三道过滤落在 Java 侧：JS 那层已经滤过占位词，
-                                 * 这里再滤一次是防「学校把占位词改成别的写法」时
-                                 * 旧 JS 逻辑（或缓存的老 assets）把脏值写进 pref。
-                                 * 脏值一旦落盘就是永久的，代价远大于多判一次。 */
-                                if (s.length() > 0 && !isPlaceholderLike(s)) lastUn = s;
-                                afterRead(finishAfter);
-                            }
-                        });
-                    } catch (Throwable e) {
-                        afterRead(finishAfter);
-                    }
+                    afterRead(finishAfter);
                 }
             });
-        } catch (Throwable e) {
+        } catch (Throwable ignored) {
             if (finishAfter) completeCapture();
         }
     }
@@ -1232,10 +1255,12 @@ public class WebActivity extends Activity {
      *  FIND_JS 返回对象，evaluateJavascript 直接给 JSON 文本，存进 lastCap，
      *  由 completeCapture 原样放进 EXTRA_RESULT；不走账号框、不按 machineId 自动收工。 */
     private void grabFind(final boolean finishAfter) {
+        final int seq = navSeq;
         if (web == null) { if (finishAfter) completeCapture(); return; }
         try {
             web.evaluateJavascript(FIND_JS, new ValueCallback<String>() {
                 public void onReceiveValue(String v) {
+                    if (stale(seq)) return;
                     if (v != null && v.length() > 4 && !"null".equals(v)) lastCap = v;
                     if (finishAfter) completeCapture();
                 }
@@ -1304,6 +1329,7 @@ public class WebActivity extends Activity {
     }
 
     private void grabKd(final boolean finishAfter) {
+        final int seq = navSeq;
         if (web == null) { if (finishAfter) completeCapture(); return; }
         /* v2.19.3：把被拦下的 deeplink 一起回传，供前端错误弹窗显示诊断 */
         final String blocked = (kdSchemeBlocked == null) ? "" : kdSchemeBlocked;
@@ -1320,6 +1346,7 @@ public class WebActivity extends Activity {
                     + "return JSON.stringify(o);})()",
                     new ValueCallback<String>() {
                         public void onReceiveValue(String v) {
+                    if (stale(seq)) return;
                             /* v2.19.5：这里必须先 unquote。
                              * JS 返回的是 JSON.stringify(o) —— 一个字符串，
                              * 而 evaluateJavascript 会再把它当成字符串字面量
@@ -1419,8 +1446,12 @@ public class WebActivity extends Activity {
                     payload = o.toString();
                 } catch (Throwable ignored) {}
             }
+            int bytes = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (bytes > 512 * 1024 || payload.length() > 240 * 1024) {
+                payload = new org.json.JSONObject().put("truncated", true).put("bytes", bytes)
+                        .put("probeCount", probes.size()).put("error", "内容太大，请缩小查询范围").toString();
+            }
             r.putExtra(EXTRA_RESULT, payload);
-            r.putExtra(EXTRA_ACCOUNT, lastUn == null ? "" : lastUn);
             setResult(RESULT_OK, r);
         } catch (Throwable ignored) {
         }
@@ -1471,8 +1502,8 @@ public class WebActivity extends Activity {
         /* v2.18.0：学校更名河南医药大学后教务域名换成 qgjw.hamu.edu.cn
          * （旧域 xxmu.edu.cn 过渡到 2026-12-31 后停止解析）。新旧域都认，
          * 因为老用户手机上可能存着旧域的 Cookie 与登录页历史。 */
-        if (low.indexOf("qgjw.hamu.edu.cn") >= 0 || low.indexOf("qgjw.xxmu.edu.cn") >= 0) {
-            return VERIFY_HOME;
+        if (OriginPolicy.domain(low, "qgjw.hamu.edu.cn") || OriginPolicy.domain(low, "qgjw.xxmu.edu.cn")) {
+            return OriginPolicy.origin(pageUrl) + "/frame/homes.action";
         }
         /* v2.22.4：学习通必须真校验。
          * 原来这里不认 chaoxing 域 → 返回空 → verifyLogin 走「未知站点」分支直接
@@ -1480,17 +1511,32 @@ public class WebActivity extends Activity {
          * 登录页自己的域 i.chaoxing.com，页面一加载就误命中 → 立刻「登录成功」弹回。
          * 用户看到的就是「明明登了，同步却报登录失效」——「有的人登录不上去」的根因。
          * 改成：用 mooc1 的个人空间页做真探针，只有带着有效 Cookie 才回业务内容。 */
-        if (low.indexOf("chaoxing.com") >= 0) {
+        if (OriginPolicy.domain(pageUrl, "chaoxing.com")) {
             return "https://mooc1.chaoxing.com/visit/interaction";
         }
+        if (OriginPolicy.domain(initialUrl, "yuketang.cn")) {
+            return OriginPolicy.origin(initialUrl) + "/api/v3/user/basic-info";
+        }
         return "";
+    }
+
+    private static Verdict judgeYuketang(String raw) {
+        try {
+            if (raw.startsWith("200|")) {
+                org.json.JSONObject response = new org.json.JSONObject(Http.text(raw));
+                String code = response.optString("errcode", response.optString("code"));
+                org.json.JSONObject data = response.optJSONObject("data");
+                if ("0".equals(code) && data != null && data.length() > 0) return new Verdict(true, "");
+            }
+        } catch (Exception invalid) { /* 登录页或异常响应不能证明登录成功 */ }
+        return new Verdict(false, "还没有确认雨课堂登录状态，请检查所选区域");
     }
 
     /** v2.18.0：这个地址是不是教务域（新旧都算）。只有教务域的错误才由我们接管。 */
     private static boolean isKbHost(String u) {
         if (u == null) return false;
         String low = u.toLowerCase();
-        return low.indexOf("qgjw.hamu.edu.cn") >= 0 || low.indexOf("qgjw.xxmu.edu.cn") >= 0;
+        return OriginPolicy.domain(low, "qgjw.hamu.edu.cn") || OriginPolicy.domain(low, "qgjw.xxmu.edu.cn");
     }
 
     /**
@@ -1522,10 +1568,7 @@ public class WebActivity extends Activity {
             + "</style></head><body>"
             + "<div class=\"box\">"
             + "<h1>教务系统暂时打不开</h1>"
-            + "<p>学校正在把教务系统从旧域名 <span class=\"k\">qgjw.xxmu.edu.cn</span> "
-            + "迁到新域名 <span class=\"k\">qgjw.hamu.edu.cn</span>。</p>"
-            + "<p>旧域名按学校通知只运行到 2026 年 12 月 31 日，新域名目前还没上线 —— "
-            + "这不是 App 的问题，等学校恢复后重新打开本页就行。</p>"
+            + "<p>暂时没能打开教务系统，请检查网络，稍后再试。</p>"
             + "<p>着急的话：连校园网 / 用电脑浏览器再试，或直接问教务处。</p>"
             + (tip.length() > 0 ? ("<p class=\"why\">技术信息："
                 + tip.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</p>") : "")
@@ -1599,11 +1642,7 @@ public class WebActivity extends Activity {
                 || bodyHas(body, "个人空间") || bodyHas(body, "退出")) {
             return new Verdict(true, "");
         }
-        // 拿不准时按「未登录」处理，让人重登一次，别静默判成功
-        if (body.trim().length() < 200) {
-            return new Verdict(false, "学习通还没登录成功：拿到的不是登录后的页面");
-        }
-        return new Verdict(true, "");
+        return new Verdict(false, "还没有确认学习通登录状态");
     }
 
     /** raw 是 Http.request 的返回值 "code|body" */
@@ -1647,14 +1686,8 @@ public class WebActivity extends Activity {
         if (body.length() < 1000 && body.indexOf("location.href") >= 0) {
             return new Verdict(false, "还没登录成功：密码或验证码没填完");
         }
-        /* 只留一个极小的地板，只挡空响应，别拿长度当判据。
-         *
-         * /frame/homes.action 登录后可能只回一个紧凑 frameset
-         * （<html><frameset><frame src=...></frameset></html> 不到 60 字节），
-         * 任何有意义的长度阈值都会把真登录误判成失败：v1.1.90 拍的 1200 是错的，
-         * v1.1.92 的 300 依然偏高。这里只挡「空」「全是空白」和「短到装不下
-         * 一个 frameset」的响应；真正的失效识别全靠上面 ③④ 两组特征。 */
-        if (body.trim().length() < 40) {
+        if (!body.toLowerCase(java.util.Locale.ROOT).contains("<frameset") && !bodyHas(body, "退出")
+                && !bodyHas(body, "我的课表") && !bodyHas(body, "学号")) {
             return new Verdict(false, "还没登录成功：拿到的不是登录后的页面");
         }
         return new Verdict(true, "");
@@ -1667,12 +1700,11 @@ public class WebActivity extends Activity {
      *               页面自己跳转触发 = false（失败就静默，别在登录过程中反复弹）
      */
     private void verifyLogin(final String pageUrl, final boolean manual) {
+        final int seq = navSeq;
+        if (stale(seq)) return;
         final String vu = resolveVerifyUrl(pageUrl);
-        if (vu.length() == 0) {
-            // 未知站点：保留旧判据，不在别人的网站上乱打请求
-            CookieManager.getInstance().flush();
-            if (grabSel != null) readPageState(true);
-            else finishWithResult(true);
+        if (vu.length() == 0 || !allowedPage(vu)) {
+            if (manual) finishWithResult(true);
             return;
         }
         if (verifying) return;
@@ -1682,28 +1714,32 @@ public class WebActivity extends Activity {
         verifyAt = now;
         verifying = true;
 
-        final String cookie = CookieManager.getInstance().getCookie(vu);
         final String referer = originOf(vu);
         new Thread(new Runnable() {
             public void run() {
                 String raw;
                 try {
-                    raw = Http.request(vu, "GET", null, cookie, null, referer, null);
+                    raw = Http.request(vu, "GET", null, null, referer, null, new Http.CookieProvider() { public String cookiesFor(String target) {
+                        if (!OriginPolicy.origin(vu).equals(OriginPolicy.origin(target))) throw new SecurityException();
+                        return CookieManager.getInstance().getCookie(target);
+                    } }, 15000, new Http.Call());
                 } catch (Throwable e) {
                     raw = "ERR:" + e.getClass().getSimpleName();
                 }
-                final Verdict v = (vu.indexOf("chaoxing.com") >= 0)
+                final Verdict v = OriginPolicy.domain(vu, "yuketang.cn") ? judgeYuketang(raw)
+                        : OriginPolicy.domain(vu, "chaoxing.com")
                         ? judgeChaoxing(raw) : judgeLogin(raw);
+                final String account = v.ok ? LoginJudge.account(Http.text(raw)) : "";
                 runOnUiThread(new Runnable() {
                     public void run() {
+                        if (stale(seq)) return;
                         verifying = false;
                         if (v.ok) {
                             verifyFail = 0;
                             CookieManager.getInstance().flush();
-                            /* 要读账号时不能直接 finishWithResult：那会丢掉刚填的学号。
-                             * completeCapture 同样是 RESULT_OK，还能从 EXTRA_ACCOUNT 取号。 */
-                            if (grabSel != null) readPageState(true);
-                            else finishWithResult(true);
+                            verified = true;
+                            confirmedAccount = account;
+                            finishWithResult(true);
                         } else {
                             // 只有用户手点的失败才计入「强制放行」次数：
                             // 页面跳转触发的失败可能只是他还没打完密码
@@ -1758,7 +1794,12 @@ public class WebActivity extends Activity {
     private void finishWithResult(boolean ok) {
         if (finishedOk) return;
         finishedOk = true;
-        setResult(ok ? RESULT_OK : RESULT_CANCELED);
+        Intent result = new Intent();
+        if (loginMode) {
+            result.putExtra(EXTRA_LOGIN_STATUS, LoginJudge.status(ok, verified, confirmedAccount));
+            if (ok && verified) result.putExtra(EXTRA_ACCOUNT, confirmedAccount);
+        }
+        setResult(ok ? RESULT_OK : RESULT_CANCELED, result);
         finish();
     }
 
@@ -1778,8 +1819,22 @@ public class WebActivity extends Activity {
 
     @Override
     protected void onPause() {
+        paused = true;
+        navSeq++;
+        verifying = false;
+        if (poller != null) poller.removeCallbacksAndMessages(null);
+        if (web != null) web.onPause();
         super.onPause();
         CookieManager.getInstance().flush();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        paused = false;
+        if (web == null || finishedOk) return;
+        web.onResume();
+        if (capture) startCapturePolling();
+        if (loginMode && isLoggedInUrl(web.getUrl())) verifyLogin(web.getUrl(), false);
     }
 
     @Override

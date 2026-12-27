@@ -187,7 +187,7 @@ public class MainActivity extends Activity {
                 }
                 android.content.ContentValues done = new android.content.ContentValues();
                 done.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-                getContentResolver().update(out, done, null, null);
+                if (getContentResolver().update(out, done, null, null) != 1) throw new java.io.IOException("系统没有发布下载文件");
                 return "OK:下载/河医大助手/" + safe;
             } catch (Throwable e) {
                 /* 半截文件要清掉，否则用户在下载目录里能看到一个空的同名文件 */
@@ -226,12 +226,49 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- Host 桥
 
+    private volatile String sessionAdminKey = "";
+    private volatile boolean shellReady;
+    private final java.util.concurrent.ExecutorService smsWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.ThreadPoolExecutor NETWORK = new java.util.concurrent.ThreadPoolExecutor(
+            4, 4, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<Runnable>(32));
+    private final java.util.concurrent.ConcurrentHashMap<String, Http.Call> calls = new java.util.concurrent.ConcurrentHashMap<>();
+
     public class Host {
+        @JavascriptInterface public int bridgeVersion() { return 3; }
+        @JavascriptInterface public String capabilities() {
+            return new org.json.JSONArray(java.util.Arrays.asList("bridgeVersion", "capabilities", "applyReminderPlan",
+                    "saveScheduleAtomic", "cancelHttp", "clearCookieForDomain", "signOutSession", "wipeAllLocalData",
+                    "queryExpressJson", "setSessionAdminKey", "getSessionAdminKey")).toString();
+        }
+        @JavascriptInterface public void setSessionAdminKey(String key) { sessionAdminKey = key == null ? "" : key; }
+        @JavascriptInterface public String getSessionAdminKey() { return sessionAdminKey; }
+        @JavascriptInterface public boolean cancelHttp(String key) {
+            Http.Call c = key == null ? null : calls.get(key);
+            if (c == null) return false;
+            c.cancel();
+            return true;
+        }
+        @JavascriptInterface public String applyReminderPlan(String planJson) {
+            return ReminderScheduler.applyPlan(MainActivity.this, planJson);
+        }
+        @JavascriptInterface public String queryExpressJson(String optsJson) {
+            try {
+                org.json.JSONObject opts = new org.json.JSONObject(optsJson);
+                String phone = opts.optString("phone", "");
+                if (!Boolean.TRUE.equals(opts.opt("allowPhone")) || !phone.matches("1[3-9][0-9]{9}")) phone = "";
+                return KdExpress.query(opts.optString("waybill", ""), opts.optString("comCode", ""), phone);
+            } catch (Exception e) { return "{\"ok\":false,\"why\":\"请检查快递单号\"}"; }
+        }
+        @JavascriptInterface public boolean saveScheduleAtomic(String json) {
+            boolean ok = ScheduleStore.save(cacheFile(K_KB), json);
+            if (ok) ClassWidget.refresh(MainActivity.this);
+            return ok;
+        }
 
         /** 外部课表（PC 推送），空串表示没有 */
         @JavascriptInterface
         public String externalSchedule() {
-            return readFileIfBig(scheduleFile(), 20);
+            return ScheduleStore.visible(MainActivity.this, scheduleFile()) ? ScheduleStore.read(scheduleFile()) : "";
         }
 
         @JavascriptInterface
@@ -241,7 +278,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String externalHomework() {
-            return readFileIfBig(homeworkFile(), 20);
+            return ScheduleStore.visible(MainActivity.this, homeworkFile()) ? readFileIfBig(homeworkFile(), 20) : "";
         }
 
         @JavascriptInterface
@@ -252,7 +289,7 @@ public class MainActivity extends Activity {
         /** App 内登录抓取后缓存的课表，空串表示还没抓过 */
         @JavascriptInterface
         public String cachedSchedule() {
-            return readFileIfBig(cacheFile(K_KB), 20);
+            return ScheduleStore.read(cacheFile(K_KB));
         }
 
         @JavascriptInterface
@@ -262,11 +299,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean saveCachedSchedule(String json) {
-            if (json == null || json.length() < 20) return false;
-            boolean ok = writeFile(cacheFile(K_KB), json);
-            /* v1.1.55：课表一变就重画桌面小组件，别等 30 分钟系统轮询。 */
-            if (ok) ClassWidget.refresh(MainActivity.this);
-            return ok;
+            return saveScheduleAtomic(json);
         }
 
         @JavascriptInterface
@@ -276,6 +309,7 @@ public class MainActivity extends Activity {
         }
 
         /** 当前已登录的 Cookie（登录页拿到的），空串表示没登录 */
+        /** 仅供包内课表壳使用。 */
         @JavascriptInterface
         public String cookies() {
             String c = CookieManager.getInstance().getCookie(KB_HOST);
@@ -285,13 +319,8 @@ public class MainActivity extends Activity {
         /** 清掉教务 Cookie（退出登录 / 强制重新登录） */
         @JavascriptInterface
         public void clearCookies() {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    CookieManager.getInstance().removeAllCookies(null);
-                    CookieManager.getInstance().flush();
-                    toast("已退出登录");
-                }
-            });
+            boolean ok = clearCookieForDomain(KB_HOST) & clearCookieForDomain(KB_HOST_LEGACY);
+            toast(ok ? "已退出教务登录" : "有教务登录信息未能清除，请再试一次");
         }
 
         /**
@@ -343,28 +372,14 @@ public class MainActivity extends Activity {
          * 白名单是零成本的兜底：真出事时，请求连不出去。
          */
         private boolean allowedCookieHost(String url) {
-            try {
-                String u = url == null ? "" : url.toLowerCase();
-                if (u.startsWith("https://")) u = u.substring(8);
-                else if (u.startsWith("http://")) u = u.substring(7);
-                else return false;
-                int slash = u.indexOf('/');
-                String host = slash >= 0 ? u.substring(0, slash) : u;
-                int colon = host.indexOf(':');
-                if (colon >= 0) host = host.substring(0, colon);
-                /* xxmu.edu.cn 与它的所有子域；hamu.edu.cn 是更名后的备用域。 */
-                return host.equals("xxmu.edu.cn") || host.endsWith(".xxmu.edu.cn")
-                        || host.equals("hamu.edu.cn") || host.endsWith(".hamu.edu.cn");
-            } catch (Throwable e) {
-                return false;
-            }
+            return "school".equals(OriginPolicy.business(url));
         }
 
         /** 通用 GET（带教务 Cookie + 教务 Referer） */
         @JavascriptInterface
         public String httpGet(String url) {
             if (!allowedCookieHost(url)) return "ERR:BlockedHost:只能访问学校域名";
-            return Http.request(url, null, cookies(), null, KB_REFERER);
+            return Http.request(url, null, CookieManager.getInstance().getCookie(url), null, KB_REFERER);
         }
 
         /** 通用 GET（不带 Cookie）*/
@@ -377,7 +392,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String httpPost(String url, String body) {
             if (!allowedCookieHost(url)) return "ERR:BlockedHost:只能访问学校域名";
-            return Http.request(url, body, cookies(),
+            return Http.request(url, body, CookieManager.getInstance().getCookie(url),
                     "application/x-www-form-urlencoded; charset=UTF-8", KB_REFERER);
         }
 
@@ -404,7 +419,7 @@ public class MainActivity extends Activity {
                         method == null || method.length() == 0 ? "GET" : method,
                         body, "", contentType, null, headers);
             } catch (Throwable e) {
-                return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+                return "ERR:" + e.getClass().getSimpleName();
             }
         }
 
@@ -438,11 +453,8 @@ public class MainActivity extends Activity {
         /** 读取打包在 assets 里的文本文件（如 licenses/说明），读不到返回空串 */
         @JavascriptInterface
         public String readAsset(String name) {
-            try {
-                java.io.InputStream in = getAssets().open(name);
-                String s = readAll(in);
-                in.close();
-                return s;
+            try (InputStream in = getAssets().open(name)) {
+                return readAll(in);
             } catch (Throwable e) {
                 return "";
             }
@@ -503,13 +515,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getPref(String key) {
-            return getSharedPreferences(PREFS, MODE_PRIVATE).getString(key, "");
+            if (key == null || key.isEmpty() || "xxmu_admin_key".equals(key)) return "";
+            try { return getSharedPreferences(PREFS, MODE_PRIVATE).getString(key, ""); }
+            catch (ClassCastException wrongType) { return ""; }
         }
 
         @JavascriptInterface
         public void setPref(String key, String value) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putString(key, value == null ? "" : value).apply();
+            if (key == null || key.isEmpty() || "xxmu_admin_key".equals(key)) return;
+            if (!getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, value == null ? "" : value).commit()) {
+                toast("保存失败，请检查手机剩余空间");
+                return;
+            }
             /* v2.11.0：这三个键一变，桌面小组件看到的课表就变了 ——
              * xxmu_kb_ops 是「改课表指令」叠加层（停课/调课/放假/加课），
              * xxmu_start 是开学日（决定周次），xxmu_weeks 是总周数。
@@ -548,49 +565,36 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean removePref(String key) {
             if (key == null || key.length() == 0) return false;
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(key).apply();
-            return true;
+            return getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(key).commit();
         }
 
-        /**
-         * 退出软件账号：把「这台手机属于谁」的一切痕迹清干净。
-         *
-         * 为什么必须在 Java 里做，而不是前端一个个删 pref：
-         *   前端只知道 pref 的键名，不知道还有一堆文件（课表缓存、作业缓存、
-         *   外部推送的 schedule.json）也是连着上一个人的。漏掉任何一个，
-         *   下一个人打开就会看见别人的课表和作业——这是隐私事故，不是 BUG。
-         *
-         * 保留什么：只保留 xxmu_fp（设备指纹）。
-         *   它是「这台机器」的标识，不是「这个人」的。清掉的话同一台手机
-         *   每换一次账号就多占一个设备名额，几次之后管理员得手工解绑。
-         *
-         * 不动什么：教务 Cookie 由前端单独清（clearCookies），因为「退出软件账号」
-         *   和「退出教务」是两个动作，有人只想换卡密账号而不想重新登录教务。
-         */
-        @JavascriptInterface
-        public void clearAccount() {
+        @JavascriptInterface public void clearAccount() { signOutSession(); }
+        @JavascriptInterface public String signOutSession() {
+            sessionAdminKey = "";
+            android.content.SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            android.content.SharedPreferences.Editor ed = sp.edit();
+            for (String key : sp.getAll().keySet()) {
+                if (key.startsWith("xxmu_license") || key.startsWith("xxmu_ticket") || key.equals("xxmu_kb_ok")
+                        || key.equals("xxmu_admin_key")) ed.remove(key);
+            }
+            boolean saved = ed.commit();
+            boolean cookies = true;
+            for (String host : new String[]{KB_HOST, KB_HOST_LEGACY, "hamu.edu.cn", "xxmu.edu.cn", "cas.hamu.edu.cn", "cas.xxmu.edu.cn"}) {
+                cookies &= clearCookieForDomain(host);
+            }
+            return "{\"ok\":" + (saved && cookies) + ",\"prefs\":" + saved + ",\"cookies\":" + cookies + "}";
+        }
+
+        @JavascriptInterface public String wipeAllLocalData(String optsJson) {
             try {
-                android.content.SharedPreferences sp =
-                        getSharedPreferences(PREFS, MODE_PRIVATE);
-                String fp = sp.getString("xxmu_fp", "");
-                /* 必须合并成一个 Editor。
-                 *
-                 * 原来是两次独立 edit().apply()：先 clear() 再 putString(fp)。
-                 * SharedPreferences 的 apply() 是异步落盘、不保证两次调用的
-                 * 写入顺序 —— 万一 clear 后落盘、put 先落盘，xxmu_fp 就被抹掉，
-                 * 下次启动重新生成指纹，同一台手机被当成新设备，白白占掉
-                 * 一个名额（默认只给 3 台），换几次号就满了。 */
-                android.content.SharedPreferences.Editor ed = sp.edit();
-                ed.clear();
-                if (fp != null && fp.length() > 0) ed.putString("xxmu_fp", fp);
-                ed.apply();
-            } catch (Throwable ignored) {}
-            // 缓存文件：两个 JSON 都不带学号字段，留着就是上一个人的课表
-            try { cacheFile(K_KB).delete(); } catch (Throwable ignored) {}
-            try { cacheFile(K_HW).delete(); } catch (Throwable ignored) {}
-            // 外部推送进来的也可能是上一个人的，一并清掉
-            try { scheduleFile().delete(); } catch (Throwable ignored) {}
-            try { homeworkFile().delete(); } catch (Throwable ignored) {}
+                org.json.JSONObject opts = new org.json.JSONObject(optsJson);
+                if (!Boolean.TRUE.equals(opts.opt("confirm"))) return "{\"ok\":false,\"error\":\"请先确认清空数据\"}";
+                if (!shellReady) return "{\"ok\":false,\"error\":\"页面还未准备好\"}";
+                String id = java.util.UUID.randomUUID().toString();
+                boolean external = Boolean.TRUE.equals(opts.opt("includeExternal"));
+                runOnUiThread(new Runnable() { public void run() { wipe(id, external); } });
+                return "{\"pending\":true,\"requestId\":" + org.json.JSONObject.quote(id) + "}";
+            } catch (Exception e) { return "{\"ok\":false,\"error\":\"清理参数无效\"}"; }
         }
 
         /** 上次崩溃的堆栈（没有则空串）。给「关于」页显示，方便反馈问题 */
@@ -867,41 +871,9 @@ public class MainActivity extends Activity {
             }
         }
 
-        /**
-         * 清掉指定站点的 Cookie。
-         *
-         * v1.1.9：原来注释写「指定站点」，代码却是 removeAllCookies(null) ——
-         * 一次「退出学习通」把教务（青果）的 Cookie 一起清了。用户的下场是：
-         * 只是不想再看学习通，回头一看课表变成「未登录」，还得重新过一次
-         * 验证码。现在按域名逐个把名字对应的 Cookie 置空（Max-Age=0），
-         * 只动这一个站点。
-         *
-         * 为什么不用 removeAllCookies：CookieManager 没有「按域名删除」的 API，
-         * 想删单个站点只能自己拿 getCookie(url) 里的名字去覆盖成过期值。
-         */
-        @JavascriptInterface
-        public void clearCookieFor(final String url) {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    try {
-                        android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
-                        String all = cm.getCookie(url);
-                        if (all != null && all.length() > 0) {
-                            for (String kv : all.split(";")) {
-                                String one = kv.trim();
-                                int eq = one.indexOf('=');
-                                String name = (eq > 0) ? one.substring(0, eq).trim() : one;
-                                if (name.length() == 0) continue;
-                                /* 同一个名字可能在多个 path 上存在（青果有 / 和 /jsxsd），
-                                 * 只清 / 会留下一条，等于没退出。两条都置过期。 */
-                                cm.setCookie(url, name + "=; Max-Age=0; path=/");
-                                cm.setCookie(url, name + "=; Max-Age=0; path=/jsxsd");
-                            }
-                        }
-                        cm.flush();
-                    } catch (Throwable ignored) {}
-                }
-            });
+        @JavascriptInterface public void clearCookieFor(String url) { clearCookieForDomain(url); }
+        @JavascriptInterface public boolean clearCookieForDomain(String domain) {
+            return SiteCookies.clear(domain);
         }
 
         /**
@@ -934,7 +906,7 @@ public class MainActivity extends Activity {
                                 "mooc1.chaoxing.com||/visit/||/mycourse/");
                         // 只在真去登录时读账号；别的页面（如胖乖付款页）传的
                         // detect=false，没有输入框可读，给了选择器也只是空跑。
-                        if (detect) it.putExtra(WebActivity.EXTRA_GRAB, "input#phone,input#uname");
+                        it.putExtra(WebActivity.EXTRA_LOGIN_MODE, detect);
                         startActivityForResult(it, REQ_CX);
                     } catch (Throwable e) {
                         showToast("无法打开页面：" + e.getClass().getSimpleName());
@@ -1161,7 +1133,7 @@ public class MainActivity extends Activity {
                         // （空 grabSel 视为不抓账号），不在 MainActivity 里二次解释。
                         it.putExtra(WebActivity.EXTRA_BAD_HINTS, badHints);
                         it.putExtra(WebActivity.EXTRA_OK_HINTS, okHints);
-                        it.putExtra(WebActivity.EXTRA_GRAB, grabSel);
+                        it.putExtra(WebActivity.EXTRA_LOGIN_MODE, true);
                         startActivityForResult(it, REQ_SRC);
                     } catch (Throwable e) {
                         showToast("无法打开页面：" + e.getClass().getSimpleName());
@@ -1231,7 +1203,9 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            if (!insideAppDirs(f)) {
+            if (!f.equals(new File(new File(getCacheDir(), ApkProvider.DIR), "picked.apk"))
+                    || !java.util.Arrays.asList(BASES).contains(OriginPolicy.origin(uploadUrl))
+                    || !"/v1/admin/upload".equals(Uri.parse(uploadUrl).getPath()) || f.length() > 24L * 1024 * 1024) {
                 final String jsBad = "window.__onApkUpload && window.__onApkUpload("
                         + org.json.JSONObject.quote(key) + ","
                         + org.json.JSONObject.quote("ERR:BadPath:只能上传应用自己的文件") + ")";
@@ -1241,13 +1215,13 @@ public class MainActivity extends Activity {
                 return;
             }
             final File src = f;
-            Thread t = new Thread(new Runnable() {
+            try { NETWORK.execute(new Runnable() {
                 public void run() {
                     String out;
                     try {
                         out = Http.uploadFile(uploadUrl, src, adminKey);
                     } catch (Throwable e) {
-                        out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+                        out = "ERR:" + e.getClass().getSimpleName();
                     }
                     poolPut(key, out);
                     final String js = "window.__onApkUpload && window.__onApkUpload("
@@ -1259,9 +1233,11 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
-            }, "xxmu-upload");
-            t.setDaemon(true);
-            t.start();
+            }); } catch (java.util.concurrent.RejectedExecutionException busy) {
+                poolPut(key, "ERR:Busy"); toast("请求较多，请稍后上传");
+            }
+
+
         }
 
         /** 判断 f 是否落在 filesDir / cacheDir（含子目录）之内。 */
@@ -1336,16 +1312,20 @@ public class MainActivity extends Activity {
          */
         @JavascriptInterface
         public void downloadAndInstall(final String url, final String expectSha) {
-            Thread t = new Thread(new Runnable() {
+            if (!installBusy.compareAndSet(false, true)) { toast("安装包正在下载，请稍等"); return; }
+            final Http.Call download = new Http.Call();
+            if (calls.putIfAbsent("update.apk", download) != null) { installBusy.set(false); return; }
+            try { NETWORK.execute(new Runnable() {
                 public void run() {
                     String msg = "";
                     boolean ok = false;
                     File out = null;
                     try {
+                        if (expectSha == null || !expectSha.matches("[0-9A-Fa-f]{64}")) throw new SecurityException("校验失败：缺少有效的 SHA-256");
+                        if (!OriginPolicy.origin(url).startsWith("https://")) throw new SecurityException("下载地址必须使用 HTTPS");
                         File dir = new File(getCacheDir(), ApkProvider.DIR);
                         if (!dir.exists()) dir.mkdirs();
-                        out = new File(dir, "update.apk");
-                        if (out.exists()) out.delete();
+                        out = new File(dir, "update.apk.part");
                         Http.downloadToFile(url, out, new Http.Progress() {
                             private long lastAt = 0;
                             private long lastPct = -1;
@@ -1361,40 +1341,30 @@ public class MainActivity extends Activity {
                                 lastPct = pct;
                                 pushProgress(got, total);
                             }
-                        });
-                        ok = out.length() > 1024;
-                        if (!ok) {
-                            msg = "下载到的文件太小，可能不是安装包";
-                        } else {
-                            /* v1.1.8：整包哈希校验。不一致就把文件删掉 ——
-                             * 留着只会让下一次「文件存在」的判断误以为已经下好。 */
-                            String want = (expectSha == null) ? "" : expectSha.trim().toLowerCase();
-                            if (want.length() >= 32) {
-                                String got = Http.sha256(out);
-                                if (!want.equals(got)) {
-                                    ok = false;
-                                    msg = "安装包校验没过（可能下载时被断过），请重试一次";
-                                    try { out.delete(); } catch (Throwable ignored) {}
-                                }
-                            }
-                        }
+                        }, download);
+                        if (download.cancelled) throw new java.io.InterruptedIOException();
+                        if (!expectSha.equalsIgnoreCase(Http.sha256(out))) throw new SecurityException("校验失败：文件摘要不匹配");
+                        ApkVerifier.verify(MainActivity.this, out);
+                        File ready = new File(dir, "update.apk");
+                        if (!out.renameTo(ready)) throw new java.io.IOException();
+                        out = ready;
+                        ok = true;
                     } catch (Throwable e) {
-                        msg = e.getClass().getSimpleName() + ": " + e.getMessage();
-                        /* 分段下载失败时文件是 RandomAccessFile setLength 出来的
-                         * 空洞文件，可能已经有几百 KB —— 不删掉的话下一次
-                         * 「下载到的文件太小」判断会误判成成功，然后装上一个
-                         * 全是 0 的包。 */
-                        try { if (out != null && out.exists()) out.delete(); } catch (Throwable ignored) {}
+                        msg = e instanceof SecurityException ? e.getMessage() : "下载失败：" + e.getClass().getSimpleName();
+                        if (out != null) out.delete();
                     }
+                    calls.remove("update.apk", download);
                     final boolean fOk = ok;
                     final String fMsg = msg;
                     final File fFile = out;
                     runOnUiThread(new Runnable() {
                         public void run() {
-                            if (fOk) startInstall(fFile);
+                            installBusy.set(false);
+                            String state = fOk ? startInstall(fFile) : fMsg;
+                            boolean launched = "已拉起安装器".equals(state);
                             if (web != null) {
                                 web.evaluateJavascript("window.__onApkDownload && window.__onApkDownload("
-                                        + fOk + "," + org.json.JSONObject.quote(fMsg) + ")", null);
+                                        + launched + "," + org.json.JSONObject.quote(state) + ")", null);
                                 /* 收尾时补一个满进度：分段结束时最后一次回调可能
                                  * 因为节流被丢掉，前端会永远停在 97% 那种数字上。 */
                                 if (fOk) {
@@ -1407,9 +1377,11 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
-            }, "xxmu-download");
-            t.setDaemon(true);
-            t.start();
+            }); } catch (java.util.concurrent.RejectedExecutionException busy) {
+                calls.remove("update.apk", download); installBusy.set(false); toast("请求较多，请稍后下载");
+            }
+
+
         }
 
         /** 把进度丢给前端（已在 UI 线程，或从下载线程转进去） */
@@ -1531,13 +1503,14 @@ public class MainActivity extends Activity {
             try {
                 if (checkSelfPermission(PERM)
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{PERM}, 3002);
+                    runOnUiThread(new Runnable() { public void run() { requestPermissions(new String[]{PERM}, 3002); } });
                     return "{\"needPerm\":true}";
                 }
             } catch (Throwable e) {
                 return "{\"error\":" + org.json.JSONObject.quote(String.valueOf(e)) + "}";
             }
-            return readPickupSmsJson(MainActivity.this);
+            queueSms(true);
+            return "{\"pending\":true}";
         }
 
         /* v2.22.5：按快递单号查实时物流轨迹（快递100 公开接口，无需 Key）。
@@ -1546,13 +1519,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void queryExpress(final String key, final String num,
                                  final String comCode, final String phone) {
-            new Thread(new Runnable() {
+            try { NETWORK.execute(new Runnable() {
                 public void run() {
                     String out;
                     try {
-                        out = KdExpress.query(num, comCode, phone);
+                        out = KdExpress.query(num, comCode, "");
                     } catch (Throwable e) {
-                        out = "{\"ok\":false,\"why\":\"查询出错：" + String.valueOf(e) + "\"}";
+                        out = "{\"ok\":false,\"why\":\"查询出错：" + e.getClass().getSimpleName() + "\"}";
                     }
                     final String payload = out;
                     runOnUiThread(new Runnable() {
@@ -1567,7 +1540,9 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
-            }).start();
+            }); } catch (java.util.concurrent.RejectedExecutionException busy) {
+                toast("请求较多，请稍后查询");
+            }
         }
 
         /** v1.1.41：「试一下」——不挂闹钟，立刻出一条当前方式的提醒。
@@ -1727,7 +1702,7 @@ public class MainActivity extends Activity {
             it.putExtra(WebActivity.EXTRA_URL, url);
             it.putExtra(WebActivity.EXTRA_TITLE, title);
             it.putExtra(WebActivity.EXTRA_DETECT_LOGIN, detectLogin);
-            if (grabSel != null) it.putExtra(WebActivity.EXTRA_GRAB, grabSel);
+            it.putExtra(WebActivity.EXTRA_LOGIN_MODE, detectLogin);
             startActivityForResult(it, detectLogin ? REQ_LOGIN : REQ_WEB);
         } catch (Throwable e) {
             showToast("无法打开页面：" + e.getClass().getSimpleName());
@@ -1737,6 +1712,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, android.content.Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_LOGIN || req == REQ_CX || req == REQ_SRC) {
+            String status = data == null ? null : data.getStringExtra(WebActivity.EXTRA_LOGIN_STATUS);
+            if (!LoginJudge.successful(status)) {
+                res = RESULT_CANCELED;
+                if ("unverified".equals(status)) showToast("还没有核验登录状态，请重新登录后再同步");
+            }
+        }
         if (req == REQ_LOGIN) {
             CookieManager.getInstance().flush();
             String acct = "";
@@ -1859,17 +1841,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
         final boolean granted = ok;
         if (req == 3002) {
-            /* v2.22.2：短信权限结果——同意就把读到的取件短信直接推给前端，
-             * 拒绝也回一条空结果，前端好把「读短信」按钮恢复成可点。 */
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    if (web == null) return;
-                    final String payload = granted ? readPickupSmsJson(MainActivity.this)
-                            : "{\"ok\":false,\"needPerm\":true,\"items\":[]}";
-                    web.evaluateJavascript(
-                            "window.__onPickupSms && window.__onPickupSms(" + payload + ")", null);
-                }
-            });
+            queueSms(granted);
             return;
         }
         if (req != 3001) return;
@@ -1933,9 +1905,7 @@ public class MainActivity extends Activity {
                     try (InputStream in = getContentResolver().openInputStream(uri);
                          FileOutputStream fo = new FileOutputStream(dst)) {
                         if (in == null) throw new java.io.IOException("openInputStream returned null");
-                        byte[] buf = new byte[64 * 1024];
-                        int n;
-                        while ((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+                        copyLimited(in, fo);
                         fo.flush();
                         okCopy = true;
                     }
@@ -1968,12 +1938,13 @@ public class MainActivity extends Activity {
     }
 
     /** 拉起系统安装器 */
-    private void startInstall(File apk) {
+    private static final java.util.concurrent.atomic.AtomicBoolean installBusy = new java.util.concurrent.atomic.AtomicBoolean();
+    private String startInstall(File apk) {
         try {
             if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
                 showToast("请先允许「安装未知应用」，再点一次下载");
                 openInstallSettingsInner();
-                return;
+                return "需要授权安装未知应用";
             }
             Uri u = ApkProvider.uriFor(this, apk);
             android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_VIEW);
@@ -1981,8 +1952,9 @@ public class MainActivity extends Activity {
             it.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
             it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(it);
+            return "已拉起安装器";
         } catch (Throwable e) {
-            showToast("打不开安装器：" + e.getClass().getSimpleName());
+            return "打不开安装器：" + e.getClass().getSimpleName();
         }
     }
 
@@ -2035,18 +2007,21 @@ public class MainActivity extends Activity {
          *   · 失败时删掉半截的 upload.jpg —— 不删的话下次上传会先被
          *     `tmp.length() < 1024` 拦成「压缩后文件异常」，用户反复重试都失败，
          *     而且提示指向的方向完全不对（他会以为是这张图的问题）。 */
-        Thread t = new Thread(new Runnable() {
+        try { NETWORK.execute(new Runnable() {
             public void run() {
-                File tmp = null;
+                File tmp = null, original = null;
                 android.graphics.Bitmap src = null;
                 android.graphics.Bitmap out = null;
                 try {
-                    android.content.ContentResolver cr = getContentResolver();
+                    original = File.createTempFile("photo", ".src", getCacheDir());
+                    try (InputStream in = getContentResolver().openInputStream(uri); FileOutputStream dst = new FileOutputStream(original)) {
+                        copyLimited(in, dst);
+                    }
 
                     // 先只读尺寸，再按需采样解码——直接解码 8000x6000 的原图会吃掉 200 MB
                     android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
                     o.inJustDecodeBounds = true;
-                    try (InputStream in0 = cr.openInputStream(uri)) {
+                    try (InputStream in0 = new FileInputStream(original)) {
                         if (in0 == null) {
                             notifyPhotoUploaded(false, "读不出这张图", "fail");
                             return;
@@ -2060,7 +2035,7 @@ public class MainActivity extends Activity {
 
                     android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
                     o2.inSampleSize = sample;
-                    try (InputStream in1 = cr.openInputStream(uri)) {
+                    try (InputStream in1 = new FileInputStream(original)) {
                         if (in1 == null) {
                             notifyPhotoUploaded(false, "读不出这张图", "fail");
                             return;
@@ -2072,6 +2047,7 @@ public class MainActivity extends Activity {
                         return;
                     }
 
+                    src = orient(src, original);
                     int w = src.getWidth(), h = src.getHeight();
                     int mx = Math.max(w, h);
                     out = src;
@@ -2083,7 +2059,7 @@ public class MainActivity extends Activity {
 
                     File dir = new File(getCacheDir(), "photo");
                     if (!dir.exists()) dir.mkdirs();
-                    tmp = new File(dir, "upload.jpg");
+                    tmp = File.createTempFile("upload", ".jpg", dir);
                     try (FileOutputStream fo = new FileOutputStream(tmp)) {
                         if (!out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, fo)) {
                             throw new java.io.IOException("compress returned false");
@@ -2098,7 +2074,7 @@ public class MainActivity extends Activity {
                     if (src != null && src != out) recycleQuietly(src);
                     notifyPhotoUploaded(false, "压缩失败：" + e.getClass().getSimpleName(), "fail");
                     return;
-                }
+                } finally { if (original != null) original.delete(); }
                 // 位图用完立刻还回去：一张 1600px 的 ARGB_8888 占 10 MB 上下
                 if (out != null && out != src) recycleQuietly(out);
                 recycleQuietly(src);
@@ -2128,14 +2104,17 @@ public class MainActivity extends Activity {
                      * 可能还没刷到新域名，那就自动走 pages.dev（见 BASES 的说明）。 */
                     outS = uploadAny(path, f, "image/jpeg");
                 } catch (Throwable e) {
-                    outS = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+                    outS = "ERR:" + e.getClass().getSimpleName();
                 }
                 try { f.delete(); } catch (Throwable ignored) {}
 
                 String code = "";
                 String body = outS == null ? "" : outS;
                 int bar = body.indexOf('|');
-                if (bar > 0 && body.startsWith("20")) { code = body.substring(0, bar); body = body.substring(bar + 1); }
+                if (bar > 0) {
+                    if (body.startsWith("20")) code = body.substring(0, bar);
+                    body = Http.text(body);
+                }
                 if (code.isEmpty()) {
                     /* 别把服务端 JSON 原文弹给学生。
                      * 原来这里是 `"上传失败：" + body`，429 时上屏的就是
@@ -2163,9 +2142,9 @@ public class MainActivity extends Activity {
                 }
                 notifyPhotoUploaded(ok, msg, ok ? "pending" : "fail");
             }
-        }, "xxmu-photo");
-        t.setDaemon(true);
-        t.start();
+        }); } catch (java.util.concurrent.RejectedExecutionException busy) {
+            notifyPhotoUploaded(false, "请求较多，请稍后重试", "fail");
+        }
     }
 
     /** 回收位图，异常一律吞掉（recycle 在已回收的位图上会抛） */
@@ -2208,25 +2187,7 @@ public class MainActivity extends Activity {
      * 否则服务端一次抖动会让每张图都白等一轮超时，还可能重复提交。
      */
     private String uploadAny(String path, java.io.File f, String contentType) {
-        String[] order = liveBase.length() > 0
-                ? new String[]{liveBase}
-                : BASES;
-        String last = "ERR:NoHost:没有可用入口";
-        for (int i = 0; i < order.length; i++) {
-            String out;
-            try {
-                out = Http.uploadRaw(order[i] + path, f, contentType);
-            } catch (Throwable e) {
-                out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
-            }
-            if (out == null || !out.startsWith("ERR:")) {
-                // 通了（哪怕是 4xx/5xx）—— 记住这一台，后面不再探测
-                if (liveBase.length() == 0) liveBase = order[i];
-                return out == null ? "" : out;
-            }
-            last = out;
-        }
-        return last;
+        return Http.uploadRaw(baseNow() + path, f, contentType);
     }
 
     private void notifyPhotoProgress(final String stage) {
@@ -2317,7 +2278,7 @@ public class MainActivity extends Activity {
      *      低端机必 ANR —— 而用户看到的是「点了相册就卡住」。
      *   ② 解码前先 inJustDecodeBounds 读尺寸算 inSampleSize。
      *      原来直接 decodeStream 全尺寸，等于把「先粗采样」这步整个跳过。
-     *      这里只在「最大边超过 3000」时才降采样（不是无脑降 —— 二维码最怕
+     *      这里只在「最大边超过 2000」时才降采样（不是无脑降 —— 二维码最怕
      *      被缩小后模块糊在一起，能全尺寸解就别动）。ZXing 那条路仍拿原图。
      */
     private void handleImageResult(int res, final android.content.Intent data) {
@@ -2347,9 +2308,9 @@ public class MainActivity extends Activity {
             }
             int longest = Math.max(o.outWidth, o.outHeight);
             int sample = 1;
-            /* 3000 是「能保住二维码模块」和「别把堆吃穿」之间的折中：
+            /* 2000 是「能保住二维码模块」和「别把堆吃穿」之间的折中：
              * 4000×3000 不采样要 48 MB，采样 2 倍后 12 MB，ZXing 依然解得出来。 */
-            while (longest / sample > 3000) sample *= 2;
+            while (longest > 2000 * sample) sample *= 2;
             android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
             o2.inSampleSize = sample;
             o2.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
@@ -2432,8 +2393,8 @@ public class MainActivity extends Activity {
      *
      * 现在先按年龄清（真过期的丢了没人受损），只有全部新鲜时才动最早的那条，
      * 并且一次只扔到 POOL_MAX（不是一口气砍到 48）。 */
-    private void poolPut(String key, String value) {
-        if (HTTP_POOL.size() >= POOL_MAX) {
+    private synchronized void poolPut(String key, String value) {
+        {
             long now = System.currentTimeMillis();
             for (java.util.Iterator<java.util.Map.Entry<String, PoolItem>> it =
                  HTTP_POOL.entrySet().iterator(); it.hasNext(); ) {
@@ -2458,7 +2419,7 @@ public class MainActivity extends Activity {
     private String poolGet(String key) {
         if (key == null) return "";
         PoolItem it = HTTP_POOL.remove(key);
-        if (it == null) return "";
+        if (it == null || System.currentTimeMillis() - it.at > POOL_TTL) return "";
         return it.value == null ? "" : it.value;
     }
 
@@ -2470,34 +2431,8 @@ public class MainActivity extends Activity {
     public void httpFetchAsync(final String key, final String url, final String method,
                                final String body, final String contentType,
                                final String headers, final String asMultipart) {
-        if (key == null || key.length() == 0) return;
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                String out;
-                try {
-                    if ("1".equals(asMultipart)) {
-                        out = Http.postMultipart(url, body, "", null, headers);
-                    } else {
-                        out = Http.request(url,
-                                method == null || method.length() == 0 ? "GET" : method,
-                                body, "", contentType, null, headers);
-                    }
-                } catch (Throwable e) {
-                    out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
-                }
-                poolPut(key, out);
-                final String lit = org.json.JSONObject.quote(out);
-                final String js = "window.__onHttpDone && window.__onHttpDone("
-                        + org.json.JSONObject.quote(key) + "," + lit + ")";
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (web != null) web.evaluateJavascript(js, null);
-                    }
-                });
-            }
-        }, "xxmu-http");
-        t.setDaemon(true);
-        t.start();
+        submitHttp(key, new Operation() { public String run(Http.Call call) { return "1".equals(asMultipart) ? Http.postMultipart(url, body, "", null, headers, call)
+                : Http.request(url, method, body, contentType, null, headers, null, 45000, call); } });
     }
 
     /** 取走某个 key 的结果；还没完成时返回空串（前端轮询兜底用） */
@@ -2526,76 +2461,47 @@ public class MainActivity extends Activity {
                                  final String body, final String contentType,
                                  final String headers, final String cookieUrl,
                                  final String referer) {
-        if (key == null || key.length() == 0) return;
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                String out;
-                try {
-                    String ck = "";
-                    if (cookieUrl != null && cookieUrl.length() > 0) {
-                        String c = CookieManager.getInstance().getCookie(cookieUrl);
-                        if (c != null) ck = c;
-                    }
-                    final String firstCk = ck;
-                    Http.CookieSource src = new Http.CookieSource() {
-                        public String cookieFor(String u) {
-                            try {
-                                String c = CookieManager.getInstance().getCookie(u);
-                                /* 新域名没有 Cookie 时不要发空串：留用最初那份，
-                                   行为与改动前一致；有就换成新域名的（这才是关键）。 */
-                                if (c != null && c.length() > 0) return c;
-                            } catch (Throwable ignored) {}
-                            return firstCk;
-                        }
-                    };
-                    out = Http.request(url,
-                            method == null || method.length() == 0 ? "GET" : method,
-                            body, ck, contentType, referer, headers, src);
-                } catch (Throwable e) {
-                    out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
-                }
-                poolPut(key, out);
-                final String lit = org.json.JSONObject.quote(out);
-                final String js = "window.__onHttpDone && window.__onHttpDone("
-                        + org.json.JSONObject.quote(key) + "," + lit + ")";
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (web != null) web.evaluateJavascript(js, null);
-                    }
-                });
-            }
-        }, "xxmu-httpck");
-        t.setDaemon(true);
-        t.start();
+        submitHttp(key, new Operation() { public String run(Http.Call call) { return Http.request(url, method, body, contentType, referer, headers, new Http.CookieProvider() { public String cookiesFor(String target) {
+            if (cookieUrl == null || cookieUrl.isEmpty() || OriginPolicy.business(url).isEmpty()
+                    || !OriginPolicy.business(url).equals(OriginPolicy.business(cookieUrl))
+                    || !OriginPolicy.business(url).equals(OriginPolicy.business(target))
+                    || !OriginPolicy.isCookieAllowedForTarget(target, target)) return "";
+            return CookieManager.getInstance().getCookie(target);
+        } }, 45000, call); } });
     }
 
     /** 课表抓取的后台版（带教务 Cookie + Referer），完成回调 __onHttpDone */
     @JavascriptInterface
     public void fetchScheduleHtmlAsync(final String key, final String b64Params) {
-        if (key == null || key.length() == 0) return;
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                String out;
-                try {
-                    String ck = CookieManager.getInstance().getCookie(KB_HOST);
-                    out = Http.request(KB_URL + Uri.encode(b64Params), null,
-                            ck == null ? "" : ck, null, KB_REFERER);
-                } catch (Throwable e) {
-                    out = "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
-                }
-                poolPut(key, out);
-                final String lit = org.json.JSONObject.quote(out);
-                final String js = "window.__onHttpDone && window.__onHttpDone("
-                        + org.json.JSONObject.quote(key) + "," + lit + ")";
-                runOnUiThread(new Runnable() {
-                    public void run() {
-                        if (web != null) web.evaluateJavascript(js, null);
-                    }
-                });
-            }
-        }, "xxmu-kb");
-        t.setDaemon(true);
-        t.start();
+        submitHttp(key, new Operation() { public String run(Http.Call call) { return Http.request(KB_URL + Uri.encode(b64Params), "GET", null, null, KB_REFERER, null,
+                new Http.CookieProvider() { public String cookiesFor(String target) { return OriginPolicy.isCookieAllowedForTarget(KB_HOST, target) ? CookieManager.getInstance().getCookie(target) : ""; } }, 45000, call); } });
+    }
+
+    private interface Operation { String run(Http.Call call); }
+    private void submitHttp(String key, Operation operation) {
+        if (key == null || key.isEmpty()) return;
+        Http.Call call = new Http.Call();
+        if (calls.putIfAbsent(key, call) != null) return;
+        try {
+            NETWORK.execute(new Runnable() { public void run() {
+                String result;
+                try { result = operation.run(call); }
+                catch (Exception e) { result = "ERR:" + e.getClass().getSimpleName(); }
+                finally { calls.remove(key, call); }
+                deliverHttp(key, call.cancelled ? "ERR:Cancelled" : result);
+            } });
+        } catch (java.util.concurrent.RejectedExecutionException busy) {
+            calls.remove(key, call);
+            deliverHttp(key, "ERR:Busy:请求较多，请稍后再试");
+        }
+    }
+
+    private void deliverHttp(String key, String result) {
+        poolPut(key, result);
+        runOnUiThread(new Runnable() { public void run() {
+            if (web != null) web.evaluateJavascript("window.__onHttpDone&&window.__onHttpDone("
+                    + org.json.JSONObject.quote(key) + "," + org.json.JSONObject.quote(result) + ")", null);
+        } });
     }
 
     /**
@@ -2645,32 +2551,29 @@ public class MainActivity extends Activity {
      * v2.22.5 起不再只查 content://sms/inbox：用户真机反馈「有短信却说没有」——
      * 他收到的是运营商（联通）的**卡片式 5G/RCS 消息**，那类消息未必落在收件箱表里，
      * 也可能在 sms 全表或 MMS 里。所以按三种 URI 依次尝试、按原文去重，任一读到就算。 */
+    private void queueSms(boolean granted) {
+        smsWorker.execute(new Runnable() { public void run() {
+            String result = granted ? readPickupSmsJson(MainActivity.this)
+                    : "{\"ok\":false,\"needPerm\":true,\"items\":[],\"error\":\"未获得读取短信权限\"}";
+            runOnUiThread(new Runnable() { public void run() { if (web != null) web.evaluateJavascript("window.__onPickupSms&&window.__onPickupSms(" + result + ")", null); } });
+        } });
+    }
+
     private static String readPickupSmsJson(android.content.Context ctx) {
         org.json.JSONArray arr = new org.json.JSONArray();
         java.util.HashSet<String> seen = new java.util.HashSet<String>();
         long since = System.currentTimeMillis() - 30L * 24 * 3600 * 1000;
-        String[] uris = {"content://sms/inbox", "content://sms", "content://mms/inbox"};
-        int total = 0;
         Throwable lastErr = null;
-        for (String u : uris) {
-            android.database.Cursor cur = null;
-            try {
-                android.net.Uri uri = android.net.Uri.parse(u);
-                String[] proj = {"body", "date"};
-                cur = ctx.getContentResolver().query(uri, proj, "date>=?",
-                        new String[]{String.valueOf(since)}, "date DESC");
-                if (cur == null) continue;
-                int idxBody = cur.getColumnIndex("body");
-                int idxDate = cur.getColumnIndex("date");
-                // mms 表没有 body 列（正文在 part 表），拿不到就跳过这一种
-                if (idxBody < 0) continue;
-                int n = 0;
-                while (cur.moveToNext() && n < 300 && total < 300) {
+        try (android.database.Cursor cur = ctx.getContentResolver().query(android.provider.Telephony.Sms.Inbox.CONTENT_URI,
+                new String[]{"body", "date"}, "date>=?", new String[]{String.valueOf(since)}, "date DESC")) {
+            if (cur == null) throw new java.io.IOException();
+            int idxBody = cur.getColumnIndexOrThrow("body"), idxDate = cur.getColumnIndexOrThrow("date");
+            for (int scanned = 0; scanned < 2000 && cur.moveToNext(); scanned++) {
                     String body = cur.getString(idxBody);
                     long date = idxDate >= 0 ? cur.getLong(idxDate) : 0;
                     if (body == null || body.length() == 0) continue;
-                    if (!seen.add(body)) continue;      // 三个 URI 会重叠，按原文去重
-                    PickupSmsParser.Row r = PickupSmsParser.parse(body);
+                if (date < since || !seen.add(body)) continue;
+                PickupSmsParser.Row r = PickupSmsParser.parse(body, date);
                     if (r == null) continue;
                     org.json.JSONObject o = new org.json.JSONObject();
                     o.put("plat", r.plat);
@@ -2678,23 +2581,14 @@ public class MainActivity extends Activity {
                     o.put("place", r.place);
                     o.put("code", r.code);
                     o.put("tail", r.tail);
-                    o.put("raw", r.raw);
+                o.put("waybillTail", r.waybillTail).put("platform", r.platform).put("station", r.station)
+                        .put("timeMs", r.timeMs).put("confidence", r.confidence);
                     o.put("date", date);
                     arr.put(o);
-                    n++;
-                    total++;
-                }
-            } catch (Throwable e) {
-                lastErr = e;   // 某个 URI 读不到不算失败，继续试下一个
-            } finally {
-                if (cur != null) try { cur.close(); } catch (Throwable ignored) {}
             }
-        }
-        if (total == 0 && lastErr != null) {
-            return "{\"ok\":false,\"items\":[],\"error\":"
-                    + org.json.JSONObject.quote(String.valueOf(lastErr)) + "}";
-        }
-        return "{\"ok\":true,\"items\":" + arr.toString() + "}";
+        } catch (Exception e) { lastErr = e; }
+        return "{\"ok\":" + (lastErr == null || arr.length() > 0) + ",\"items\":" + arr
+                + (lastErr == null ? "" : ",\"error\":\"部分短信读取失败\"") + "}";
     }
 
     /** v1.1.68：把 WebView 抓到的一整页 JSON 文本交回 window[cb](jsonText)。
@@ -2826,12 +2720,111 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------------------------------------------------------------- 生命周期
+    @Override protected void onSaveInstanceState(Bundle b) {
+        super.onSaveInstanceState(b);
+        b.putString("src", pendingSrcCb);
+        b.putString("find", pendingFindCb);
+        b.putString("probe", pendingProbeCb);
+        b.putString("kd", pendingKdCb);
+        b.putString("cap", pendingPhotoCap);
+        b.putString("sid", pendingPhotoSid);
+    }
+
+    private static void copyLimited(InputStream in, FileOutputStream out) throws java.io.IOException {
+        byte[] buffer = new byte[32768];
+        int total = 0, n;
+        while ((n = in.read(buffer)) != -1) {
+            if ((total += n) > 24 * 1024 * 1024) throw new java.io.IOException("文件超过 24 MB");
+            out.write(buffer, 0, n);
+        }
+    }
+
+    private static android.graphics.Bitmap orient(android.graphics.Bitmap src, File file) {
+        try {
+            android.media.ExifInterface exif = new android.media.ExifInterface(file.getPath());
+            int o = exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            if (o == 3 || o == 4) m.setRotate(180);
+            if (o == 5 || o == 6) m.setRotate(90);
+            if (o == 7 || o == 8) m.setRotate(-90);
+            if (o == 2 || o == 4 || o == 5 || o == 7) m.postScale(-1, 1);
+            if (m.isIdentity()) return src;
+            android.graphics.Bitmap result = android.graphics.Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+            if (src != result) src.recycle();
+            return result;
+        } catch (java.io.IOException unsupported) { return src; }
+    }
+
+    private static boolean deleteFileIfPresent(File f) { return !f.exists() || f.delete(); }
+    private interface Cleanup { boolean run() throws Exception; }
+    private static void step(java.util.Map<String, Object> report, String name, Cleanup action) {
+        try { report.put(name, action.run()); }
+        catch (Exception failed) { report.put(name, false); }
+    }
+
+    private void wipe(String id, boolean external) {
+        java.util.Map<String, Object> report = new java.util.LinkedHashMap<>();
+        report.put("requestId", id);
+        sessionAdminKey = "";
+        for (Http.Call call : calls.values()) call.cancel();
+        HTTP_POOL.clear();
+        step(report, "alarms", new Cleanup() { public boolean run() throws Exception { return ReminderScheduler.cancelAll(MainActivity.this); } });
+        step(report, "notifications", new Cleanup() { public boolean run() throws Exception { getSystemService(android.app.NotificationManager.class).cancelAll(); return true; } });
+        step(report, "prefs", new Cleanup() { public boolean run() throws Exception {
+            android.content.SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String fp = sp.getString("xxmu_fp", "");
+            return sp.edit().clear().putString("xxmu_fp", fp).commit();
+        } });
+        step(report, "scheduleCache", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(cacheFile(K_KB)); } });
+        step(report, "homeworkCache", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(cacheFile(K_HW)); } });
+        step(report, "crashLog", new Cleanup() { public boolean run() throws Exception { CrashGuard.clear(MainActivity.this); return CrashGuard.read(MainActivity.this).isEmpty(); } });
+        if (external) {
+            step(report, "externalSchedule", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(scheduleFile()); } });
+            step(report, "externalHomework", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(homeworkFile()); } });
+        }
+        step(report, "externalVisibility", new Cleanup() { public boolean run() {
+            return ScheduleStore.hideExisting(MainActivity.this, scheduleFile(), homeworkFile());
+        } });
+        step(report, "mediaCache", new Cleanup() { public boolean run() {
+            boolean ok = true;
+            for (File dir : new File[]{getCacheDir(), new File(getCacheDir(), "photo"), new File(getCacheDir(), ApkProvider.DIR)}) {
+                if (!dir.exists()) continue;
+                File[] files = dir.listFiles();
+                if (files == null) { ok = false; continue; }
+                for (File f : files) {
+                    if (f.isFile() && (!dir.equals(getCacheDir()) || (f.getName().startsWith("photo") && f.getName().endsWith(".src"))))
+                        ok &= deleteFileIfPresent(f);
+                }
+            }
+            return ok;
+        } });
+        step(report, "widget", new Cleanup() { public boolean run() throws Exception { ClassWidget.refresh(MainActivity.this); return true; } });
+        if (web == null || !shellReady) return;
+        web.clearCache(true);
+        web.evaluateJavascript("(function(){try{localStorage.clear();return localStorage.length===0}catch(e){return false}})()", new android.webkit.ValueCallback<String>() { public void onReceiveValue(String value) {
+            report.put("localStorage", "true".equals(value));
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(new android.webkit.ValueCallback<Boolean>() { public void onReceiveValue(Boolean removed) {
+                step(report, "cookies", new Cleanup() { public boolean run() throws Exception { cm.flush(); return !cm.hasCookies(); } });
+                report.put("ok", !report.containsValue(false));
+                if (web != null && shellReady) web.evaluateJavascript("window.__onWipeDone&&window.__onWipeDone("
+                        + new org.json.JSONObject(report) + ")", null);
+            } });
+        } });
+    }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("xxmu_admin_key").apply();
+        if (b != null) {
+            pendingSrcCb = b.getString("src", "");
+            pendingFindCb = b.getString("find", "");
+            pendingProbeCb = b.getString("probe", "");
+            pendingKdCb = b.getString("kd", "");
+            pendingPhotoCap = b.getString("cap", "");
+            pendingPhotoSid = b.getString("sid", "");
+        }
         // 先把崩溃处理器挂上，保证任何启动期异常都能落盘（否则用户只能看到闪退）
         CrashGuard.install(this);
 
@@ -2842,8 +2835,10 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
         s.setTextZoom(100);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
@@ -2875,7 +2870,29 @@ public class MainActivity extends Activity {
             }
         }
 
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            private boolean local(String url) {
+                if (url == null || !url.startsWith("file:///android_asset/")) return false;
+                String path = Uri.parse(url).getPath();
+                return path != null && !path.contains("..") && !path.contains("\\");
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                if (local(url) || "about:blank".equals(url)) return false;
+                if (!OriginPolicy.origin(url).isEmpty()) openWebActivity(url, "", false);
+                return true;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest req) {
+                if (!req.isForMainFrame()) return !local(req.getUrl().toString());
+                return shouldOverrideUrlLoading(v, req.getUrl().toString());
+            }
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView v, android.webkit.WebResourceRequest req) {
+                if (local(req.getUrl().toString())) return null;
+                return new android.webkit.WebResourceResponse("text/plain", "UTF-8", new java.io.ByteArrayInputStream(new byte[0]));
+            }
+            @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap icon) { shellReady = false; }
+            @Override public void onPageFinished(WebView v, String u) { shellReady = local(u) && u.equals(v.getUrl()); }
+            @Override public void onReceivedSslError(WebView v, android.webkit.SslErrorHandler h, android.net.http.SslError e) { h.cancel(); }
+        });
         web.setWebChromeClient(new Chrome());
         web.addJavascriptInterface(new Host(), "Host");
 
@@ -2933,7 +2950,7 @@ public class MainActivity extends Activity {
     private void warmUpConfig() {
         try {
             final String url = baseNow() + "/v1/config";
-            Thread t = new Thread(new Runnable() {
+            try { NETWORK.execute(new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -2941,9 +2958,11 @@ public class MainActivity extends Activity {
                     } catch (Throwable ignored) {
                     }
                 }
-            }, "xxmu-warm");
-            t.setDaemon(true);
-            t.start();
+            }); } catch (java.util.concurrent.RejectedExecutionException busy) {
+                // 预热可以跳过。
+            }
+
+
         } catch (Throwable ignored) {
         }
     }
@@ -3065,7 +3084,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        smsWorker.shutdownNow();
+        for (Http.Call call : calls.values()) call.cancel();
+        HTTP_POOL.clear();
         /* 什么都不清是有代价的：
+
          *   · WebView 持有的原生 buffer 与 JS 引擎不释放，退出后还占几十 MB；
          *   · Host 桥仍然挂在 WebView 上，残留的 JS 能调到已经销毁的 Activity
          *     （getCacheDir、getSharedPreferences 在 destroy 之后行为未定义）；

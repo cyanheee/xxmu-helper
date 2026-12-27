@@ -85,7 +85,7 @@ public class ClassWidget extends AppWidgetProvider {
 
     @Override
     public void onUpdate(Context ctx, AppWidgetManager mgr, int[] ids) {
-        for (int id : ids) {
+        if (ids.length > 0) {
             RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_today);
             try {
                 paint(ctx, v);
@@ -103,21 +103,21 @@ public class ClassWidget extends AppWidgetProvider {
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 v.setOnClickPendingIntent(R.id.wroot, pi);
             } catch (Throwable ignored) { }
-            mgr.updateAppWidget(id, v);
+            mgr.updateAppWidget(ids, v);
         }
     }
 
     private void paint(Context ctx, RemoteViews v) throws Exception {
-        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String start = p.getString("xxmu_start", "");
-        int totalWeeks = parseInt(p.getString("xxmu_weeks", ""), WEEKS_DEFAULT);
+        java.util.Map<String,?> p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getAll();
+        String start = pref(p, "xxmu_start", "");
+        int totalWeeks = parseInt(pref(p, "xxmu_weeks", ""), WEEKS_DEFAULT);
 
         Calendar cal = Calendar.getInstance();
         int day = ((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1;   // 周一=1 … 周日=7
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA);
         long today = parseDay(sdf.format(cal.getTime()));
         long s = parseDay(start);
-        int week = s > 0 ? (int) ((today - s) / 604800000L) + 1 : 0;
+        int week = s > 0 ? WidgetClock.week((today - s) / 86400000L) : 0;
 
         v.setTextViewText(R.id.wtitle, (week >= 1 && week <= totalWeeks)
                 ? "第 " + week + " 周 · " + DAYS[day] : DAYS[day]);
@@ -127,7 +127,7 @@ public class ClassWidget extends AppWidgetProvider {
          * 筛不出任何课 → 副标题写「今天没课，去玩吧」。那是撒谎：可能有课，只是不知道第几周。
          * 现在直接说清楚，让人去设置里设一次。 */
         if (week < 1) {
-            v.setTextViewText(R.id.wsub, "还没设开学日 · 去设置里设一次");
+            v.setTextViewText(R.id.wsub, s > 0 ? "距开学 " + (s - today) / 86400000L + " 天" : "还没设开学日 · 去设置里设一次");
             for (int rid : ROW_IDS) v.setTextViewText(rid, "");
             return;
         }
@@ -137,8 +137,15 @@ public class ClassWidget extends AppWidgetProvider {
             return;
         }
 
-        String raw = readSchedule(ctx);
-        if (raw == null || raw.length() < 20) {
+        File dir = ctx.getExternalFilesDir(null);
+        File source = new File(dir == null ? new File(ctx.getFilesDir(), "ext") : dir, "schedule.json");
+        String raw = ScheduleStore.visible(ctx, source) ? ScheduleStore.read(source) : "";
+        if (raw.isEmpty()) {
+            source = new File(ctx.getFilesDir(), K_KB);
+            raw = ScheduleStore.read(source);
+        }
+        String updated = " · 更新 " + new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new java.util.Date(source.lastModified()));
+        if (raw == null || raw.isEmpty()) {
             v.setTextViewText(R.id.wsub, "还没有课表，去 App 同步一次");
             for (int rid : ROW_IDS) v.setTextViewText(rid, "");
             return;
@@ -165,11 +172,19 @@ public class ClassWidget extends AppWidgetProvider {
         for (int i = 0; i < courses.length(); i++) {
             JSONObject c = courses.optJSONObject(i);
             if (c == null) continue;
-            all.add(WidgetOps.make(text(c.optString("name", "未命名")), text(c.optString("room", "")),
+            WidgetOps.Course course = WidgetOps.make(text(c.optString("name", "未命名")), text(c.optString("room", "")),
                     c.optInt("day", 0), toInts(c.optJSONArray("weeks")),
-                    toInts(c.optJSONArray("periods"))));
+                    toInts(c.optJSONArray("periods")));
+            course.teacher = c.optString("teacher");
+            course.ref = c.optString("courseRef", c.optString("id"));
+            all.add(course);
         }
-        all = WidgetOps.apply(all, readOps(p.getString("xxmu_kb_ops", "")));
+        String issue = "";
+        for (List<String> op : readOps(pref(p, "xxmu_kb_ops", ""), s, totalWeeks)) {
+            try { all = WidgetOps.apply(all, Collections.singletonList(op)); }
+            catch (IllegalArgumentException invalid) { issue = invalid.getMessage(); }
+        }
+        if (!issue.isEmpty()) updated = " · " + issue;
 
         List<Row> rows = new ArrayList<>();
         for (int i = 0; i < all.size(); i++) {
@@ -192,11 +207,11 @@ public class ClassWidget extends AppWidgetProvider {
             long now0 = System.currentTimeMillis() / 1000L;
             int cnt0 = WidgetDue.count(due0, now0);
             if (cnt0 <= 0) {
-                v.setTextViewText(R.id.wsub, "今天没课，去玩吧");
+                v.setTextViewText(R.id.wsub, "今天没课，去玩吧" + updated);
                 for (int rid : ROW_IDS) v.setTextViewText(rid, "");
                 return;
             }
-            v.setTextViewText(R.id.wsub, "今天没课 · " + cnt0 + " 件要交");
+            v.setTextViewText(R.id.wsub, "今天没课 · " + cnt0 + " 件要交" + updated);
             List<WidgetDue.Item> show0 = WidgetDue.pick(due0, now0, ROW_IDS.length);
             for (int i = 0; i < ROW_IDS.length; i++) {
                 if (i >= show0.size()) { v.setTextViewText(ROW_IDS[i], ""); continue; }
@@ -227,7 +242,8 @@ public class ClassWidget extends AppWidgetProvider {
             firsts[i] = rows.get(i).first;
             lasts[i] = rows.get(i).last;
         }
-        v.setTextViewText(R.id.wsub, WidgetClock.subText(tStart, tEnd, firsts, lasts, n, nowMin));
+        v.setTextViewText(R.id.wsub, WidgetClock.subText(tStart, tEnd, firsts, lasts, n, nowMin) + updated);
+        rows = rows.subList(WidgetClock.window(tEnd, lasts, nowMin, ROW_IDS.length), n);
 
         /* v2.12.0：课程行在前，剩下几行给待办。
          * 抢位置时课赢 —— 课是「此刻要去哪」，作业是「之后要做什么」。
@@ -268,12 +284,12 @@ public class ClassWidget extends AppWidgetProvider {
      * 读不到 / 解析失败 / 没同步过 → 空列表。空列表的意思是「桌面上不显示待办」，
      * 不是「没有作业」。这个区别很重要：宁可让用户进 App 看，也不要在桌面上写「没有要交的」。
      */
-    private List<WidgetDue.Item> readDue(SharedPreferences p) {
+    private List<WidgetDue.Item> readDue(java.util.Map<String,?> p) {
         List<WidgetDue.Item> out = new ArrayList<>();
         String raw;
-        try { raw = p.getString("xxmu_cx_homework", ""); }
+        try { raw = pref(p, "xxmu_cx_homework", ""); }
         catch (Throwable e) { return out; }
-        if (raw == null || raw.length() < 20) return out;
+        if (raw == null || raw.isEmpty()) return out;
         try {
             JSONObject d = new JSONObject(raw);
             JSONArray works = d.optJSONArray("works");
@@ -295,6 +311,7 @@ public class ClassWidget extends AppWidgetProvider {
                             text(e.optString("name", "")), text(e.optString("course", "")),
                             e.optLong("end_ts", 0L), e.optString("status", ""),
                             e.optBoolean("upcoming", false)));
+                    out.get(out.size() - 1).startTs = e.optLong("start_ts");
                 }
             }
         } catch (Throwable ignored) { }
@@ -302,30 +319,11 @@ public class ClassWidget extends AppWidgetProvider {
     }
 
     /** 与前端一致：外部 schedule.json → App 内缓存。读失败返回 null，不假装没数据。 */
-    private String readSchedule(Context ctx) {
-        File ext = new File(ctx.getExternalFilesDir(null), "schedule.json");
-        String a = readFile(ext);
-        if (a != null && a.length() >= 20) return a;
-        String b = readFile(new File(ctx.getFilesDir(), K_KB));
-        return b;
+    private static String pref(java.util.Map<String,?> p, String key, String fallback) {
+        Object value = p.get(key);
+        return value instanceof String ? (String) value : fallback;
     }
 
-    private String readFile(File f) {
-        try {
-            if (f == null || !f.exists() || f.length() < 20) return "";
-            try (FileInputStream in = new FileInputStream(f)) {
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-                return new String(bo.toByteArray(), "UTF-8").trim();
-            }
-        } catch (Throwable e) {
-            return null;
-        }
-    }
-
-    /** JSON 数字数组 → int[]。缺字段 / 坏元素一律跳过，不塞 0（0 会污染 max/min）。 */
     private static int[] toInts(JSONArray a) {
         if (a == null || a.length() == 0) return new int[0];
         int n = 0;
@@ -342,16 +340,36 @@ public class ClassWidget extends AppWidgetProvider {
 
     /** 读 xxmu_kb_ops（App 写的是 JSON 字符串），转成 WidgetOps 认的扁平 key/value 列表。
      *  读坏 / 空 → 空列表 = 不叠加，绝不让一条坏指令把整张课表清空。 */
-    private static List<List<String>> readOps(String opsRaw) {
+    private static List<List<String>> readOps(String opsRaw, long start, int totalWeeks) {
         List<List<String>> out = new ArrayList<>();
         if (opsRaw == null || opsRaw.length() < 2) return out;
         try {
-            JSONArray ops = new JSONArray(opsRaw);
+            JSONObject wrapper = opsRaw.trim().startsWith("{") ? new JSONObject(opsRaw) : null;
+            JSONArray ops = wrapper == null ? new JSONArray(opsRaw) : wrapper.getJSONArray("ops");
             for (int i = 0; i < ops.length(); i++) {
                 JSONObject op = ops.optJSONObject(i);
                 if (op == null) continue;
                 List<String> kv = new ArrayList<>();
-                put(kv, "type", op.optString("type", ""));
+                putNum(kv, "v", op.optInt("v", wrapper == null ? 1 : wrapper.optInt("v", 1)));
+                putNum(kv, "totalWeeks", totalWeeks);
+                String type = op.optString("type", op.optString("op"));
+                put(kv, "type", type);
+                JSONObject match = op.optJSONObject("match");
+                if (match != null) {
+                    put(kv, "name", match.optString("name", op.optString("name")));
+                    put(kv, "room", match.optString("room"));
+                    put(kv, "teacher", match.optString("teacher"));
+                }
+                put(kv, "courseRef", op.optString("courseRef"));
+                put(kv, "teacher", op.optString("teacher"));
+                if ("holiday".equals(type) && op.has("date")) {
+                    long date = parseDay(op.optString("date"));
+                    if (date < start) continue;
+                    putNum(kv, "weeks", WidgetClock.week((date - start) / 86400000L));
+                    Calendar cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+                    cal.setTimeInMillis(date);
+                    putNum(kv, "day", (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 + 1);
+                }
                 put(kv, "name", op.optString("name", ""));
                 putNum(kv, "day", op.optInt("day", 0));
                 put(kv, "weeks", joinInts(op.optJSONArray("weeks")));
@@ -360,8 +378,8 @@ public class ClassWidget extends AppWidgetProvider {
                 JSONObject from = op.optJSONObject("from");
                 if (from != null) {
                     putNum(kv, "from.day", from.optInt("day", 0));
-                    put(kv, "from.weeks", joinInts(from.optJSONArray("weeks")));
-                    put(kv, "from.periods", joinInts(from.optJSONArray("periods")));
+                    if (from.has("weeks")) put(kv, "from.weeks", joinInts(from.optJSONArray("weeks")));
+                    if (from.has("periods")) put(kv, "from.periods", joinInts(from.optJSONArray("periods")));
                 }
                 JSONObject to = op.optJSONObject("to");
                 if (to != null) {
@@ -413,7 +431,8 @@ public class ClassWidget extends AppWidgetProvider {
     private static long parseDay(String s) {
         try {
             String[] a = s.split("-");
-            Calendar c = Calendar.getInstance();
+            Calendar c = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+            c.setLenient(false);
             c.clear();
             c.set(Integer.parseInt(a[0]), Integer.parseInt(a[1]) - 1, Integer.parseInt(a[2]));
             return c.getTimeInMillis();
