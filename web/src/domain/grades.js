@@ -1,4 +1,5 @@
 import { TOPICS } from '../core/bus.js';
+import {personalStorage} from './personal-storage.js';
 
 const clean=x=>String(x ?? '').replace(/&(?:ensp|nbsp);/g,' ').replace(/\s+/g,' ').trim();
 const grades=['优秀','良好','中等','及格','不及格','合格','不合格','通过','未通过','优','良','中'];
@@ -7,8 +8,8 @@ const rows=x=>Array.isArray(x) ? x : x?.list;
 const valid=x=>Array.isArray(rows(x)) && rows(x).every(g=>typeof g?.name==='string' && clean(g.name)
   && (g.credit==null || (Number.isFinite(+g.credit) && +g.credit>=0)) && (g.score==null || ['string','number'].includes(typeof g.score)));
 export function gradeKey(g) {
-  const term=clean(g.term) || '未分学期';
-  const code=clean(g.courseCode);
+  const term=(clean(g.termKey) || clean(g.term) || '未分学期').replace(/\s/g,'').replace(/学年(?:第)?|[~～—]/g,'-').replace(/学期$/,'');
+  const code=clean(g.courseCode) || clean(g.code);
   return JSON.stringify([code?'code':'name',code || clean(g.name),term,clean(g.attempt ?? g.batch) || '1']);
 }
 const priority=g=>Number.isFinite(g.priority) ? g.priority : g.source==='manual' ? 2 : 1;
@@ -24,7 +25,7 @@ export function mergeGrades(old,fresh) {
   });
   for (const g of rows(fresh)) {
     const key=gradeKey(g), i=index.get(key);
-    const next={...g,name:clean(g.name),term:clean(g.term) || '未分学期'};
+    const next={...g,name:clean(g.name),term:clean(g.term) || clean(g.termKey) || '未分学期'};
     if (i==null) {
       index.set(key,list.length);
       list.push(next);
@@ -73,7 +74,8 @@ export function targetGpa(stat,target,remaining) {
   return {required,possible:required<=4,averageScore:required<=0 ? 0 : Math.max(60,50+required*10)};
 }
 
-export function createGradesStore({storage,bus}) {
+export function createGradesStore({storage,bus,account,owner}) {
+  storage=personalStorage(storage,account,owner);
   function load() {
     const r=storage.read('grades',[],valid);
     if (r.status==='corrupt') return {ok:false,blockedByCorrupt:true,raw:r.raw};

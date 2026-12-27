@@ -1,5 +1,7 @@
 import { TOPICS } from '../core/bus.js';
 import { systemClock } from '../core/clock.js';
+import {bindPersonalData,adoptPersonalData} from '../domain/personal-storage.js';
+import {readCalendar} from '../domain/calendar.js';
 
 /**
  * 门控/账号授权状态机（纯逻辑，无 DOM 依赖）。
@@ -93,8 +95,8 @@ export function makeStoreAdapter(storage) {
     try {
       if (storage) {
         if (typeof storage.write === 'function') {
-          storage.write(key, value, { force: true });
-          return true;
+          const written=storage.write(key, value, { force: true });
+          return written!==false && written?.ok!==false;
         }
         if (typeof storage.setItem === 'function') {
           storage.setItem(key, JSON.stringify(value));
@@ -264,18 +266,20 @@ export function createAuthFlow(options = {}) {
     fp: saved.fp || makeFp(),
     ticket: saved.ticket || '',
     exp: saved.exp || 0,
-    lastCheck: Number(saved.lastCheck) || 0,
+    lastCheck: saved.ver===String(ver) ? Number(saved.lastCheck) || 0 : 0,
+    schoolOwner:saved.schoolOwner || '',
     pendingAt: Number(saved.pendingAt) || 0,
     denyReason: saved.denyReason || '',
     denyMsg: saved.denyMsg || '',
     denyKind: saved.denyKind || '',
-    tooOld: !!saved.tooOld,
+    tooOld: saved.tooOld===true,
     devices: Array.isArray(saved.devices) ? saved.devices : null,
     lastError: saved.lastError || '',
-    ver: saved.ver || String(ver),
+    ver: String(ver),
     updatedAt: Number(saved.updatedAt) || 0,
   };
-  if (saved.fp !== state.fp) store.writeVal(AUTH_STORAGE_KEY, { ...state });
+  if (saved.fp !== state.fp || saved.ver!==state.ver) store.writeVal(AUTH_STORAGE_KEY, { ...state });
+  if (saved.id!==undefined) account?.setUser?.(state.id,state.status===AUTH_STATUS.VERIFIED && saved.schoolOwner!==state.id?'pending':state.status);
 
   // 纯内存敏感会话：绝不写入 storage 或 bridge.setPref
   let adminSession = null; // { token, scope, exp, at }
@@ -286,10 +290,21 @@ export function createAuthFlow(options = {}) {
   const roleListeners = new Set();
   const disposers = [];
   let disposed = false;
+  function setTerm(calendar) {
+    if (calendar?.termId && account?.epoch && account.epoch.current().term!==calendar.termId) account.epoch.bump({term:calendar.termId});
+  }
+  if (storage?.readRaw) setTerm(readCalendar(storage).value);
+  const offTerm=bus.on?.(TOPICS.SCHEDULE_CHANGED,e=>setTerm(e?.calendar));
+  if (typeof offTerm==='function') disposers.push(offTerm);
 
   function persist(nextPatch = {}) {
+    if (('id' in nextPatch && nextPatch.id!==state.id) || nextPatch.status===AUTH_STATUS.PENDING) state.schoolOwner='';
     state = { ...state, ...nextPatch, updatedAt: now() };
     store.writeVal(AUTH_STORAGE_KEY, { ...state });
+    if ('id' in nextPatch && storage?.writeRaw) {
+      if (state.id) storage.writeRaw('user',state.id);
+      else storage.remove('user');
+    }
     return state;
   }
 
@@ -409,7 +424,7 @@ export function createAuthFlow(options = {}) {
   function enterDenied(res, myEpoch, fallbackReason) {
     if (myEpoch !== epoch) return { ok: false, stale: true, status: getStatus() };
     const serverReason = String((res && res.reason) || fallbackReason || 'unknown');
-    const tooOld = serverReason === 'too_old' || !!(res && (res.too_old || res.tooOld));
+    const tooOld = serverReason === 'too_old' || res?.too_old===true || res?.tooOld===true;
     const denyReason = tooOld ? 'too_old' : serverReason;
     const denyKind = classifyDenyKind(denyReason, tooOld);
     const denyMsg = defaultDenyMsg(denyReason, res);
@@ -479,7 +494,7 @@ export function createAuthFlow(options = {}) {
   function isExplicitDeny(res) {
     if (!res || res.ok === true) return false;
     const r = String(res.reason || '');
-    if (res.too_old || res.tooOld) return true;
+    if (res.too_old===true || res.tooOld===true) return true;
     if (HARD_DENY_REASONS.has(r)) return true;
     // HTTP 401/403 带明确业务拒绝也视为拒绝；429 限流与 5xx 不视为封禁
     if ((res.http === 401 || res.http === 403) && r && r !== 'rate_limit') return true;
@@ -591,7 +606,7 @@ export function createAuthFlow(options = {}) {
         res = await postJson('/v1/check', { id: String(id), ticket: state.ticket, fp, ...verBody });
         if (myEpoch !== epoch) return { ok: false, stale: true, status: getStatus() };
         // 票据过期/被解绑导致 bad_ticket：学号未被封时补领一次新票（仅一次，有界）
-        if (res && res.ok === false && res.reason === 'bad_ticket' && !(res.too_old || res.tooOld)) {
+        if (res && res.ok === false && res.reason === 'bad_ticket' && res.too_old!==true && res.tooOld!==true) {
           res = await doActivateFallback();
         }
       } else {
@@ -659,8 +674,9 @@ export function createAuthFlow(options = {}) {
   function resolvePersonalDataReview({ adopt = false } = {}) {
     const cur = getPersonalDataReview();
     if (!cur) return { ok: true, review: null };
+    if (adopt && (cur.nextId!==state.id || !adoptPersonalData(storage,cur))) return {ok:false,msg:'个人数据归属不符或存在冲突，已保留原记录'};
     const next = { ...cur, pendingConfirm: false, resolvedAt: now(), adoptedByNewAccount: !!adopt };
-    store.writeVal('personal_owner_review', next);
+    if (!store.writeVal('personal_owner_review', next)) return {ok:false,msg:'归属确认未能保存'};
     return { ok: true, review: next };
   }
 
@@ -669,6 +685,12 @@ export function createAuthFlow(options = {}) {
    * 先断旧会话（signOutSession / 清票据键 + 清教务域 Cookie + 清内存管理 token + epoch 失效），
    * 个人创作标记「归属旧身份待确认」而不删除；再切换 account 为新号 pending。
    */
+  function sessionFailure(r) {
+    const detail=parseBridgeJson(r.value);
+    if (r.called && (!r.ok || r.value===false || (detail && detail.ok!==true))) {
+      return {ok:false,partial:true,clearedSession:false,detail:detail || r.raw || r.error || r.value,msg:'原生会话未完整清理，请重试'};
+    }
+  }
   function reRegister({ newId } = {}) {
     const nextId = String(newId == null ? '' : newId).trim();
     if (nextId && !/^\d{6,20}$/.test(nextId)) {
@@ -680,14 +702,15 @@ export function createAuthFlow(options = {}) {
 
     // 1) 原生桥退出会话（只清票据/会话，保个人创作）；桥不支持时手动清票据键
     const so = callBridgeMethod(bridge, 'signOutSession');
-    if (!so.called) {
-      // 桥没有 signOutSession 时也不调用全局 clearCookies，只精确清票据键
-    }
+    const failed=sessionFailure(so);
+    if (failed) return failed;
+    if (!bindPersonalData(storage,oldId)) return {ok:false,partial:true,msg:'个人数据归属未能保存'};
 
     // 2) 清教务域会话 Cookie（按域精确清，绝不清全站 Cookie）
     const clearedDomains = [];
     for (const d of schoolDomains) {
       const r = callBridgeMethod(bridge, 'clearCookieForDomain', d);
+      if (sessionFailure(r)) return sessionFailure(r);
       if (r.called) clearedDomains.push(d);
     }
 
@@ -749,10 +772,15 @@ export function createAuthFlow(options = {}) {
    */
   function signOut({ clearSchoolCookie = false } = {}) {
     ++epoch;
-    const oldId = state.id;
-    callBridgeMethod(bridge, 'signOutSession');
+    const oldId = state.id || account?.get?.().user || '';
+    const failed=sessionFailure(callBridgeMethod(bridge, 'signOutSession'));
+    if (failed) return failed;
+    if (!bindPersonalData(storage,oldId)) return {ok:false,partial:true,msg:'个人数据归属未能保存'};
     if (clearSchoolCookie) {
-      for (const d of schoolDomains) callBridgeMethod(bridge, 'clearCookieForDomain', d);
+      for (const d of schoolDomains) {
+        const error=sessionFailure(callBridgeMethod(bridge, 'clearCookieForDomain', d));
+        if (error) return error;
+      }
     }
     clearSessionArtifacts();
     persist({
@@ -771,15 +799,39 @@ export function createAuthFlow(options = {}) {
   }
 
   /** 显式全量清空：必须用户二次确认 {confirm:true} 才调用原生 wipeAllLocalData */
+  let wipe=null;
+  function handleWipeResult(raw) {
+    const result=parseBridgeJson(raw);
+    if (!wipe || !result || result.pending || result.requestId!==wipe.requestId || typeof result.ok!=='boolean') return false;
+    wipe.finish({ok:result.ok===true,result,called:true});
+    return true;
+  }
+  const offWipe=bus.on?.('native:wipe-result',handleWipeResult);
+  if (typeof offWipe==='function') disposers.push(offWipe);
   function wipeAllData({ confirm = false, includeExternal = false } = {}) {
     if (confirm !== true) {
       return { ok: false, reason: 'need-confirm', msg: '全量清除本机数据需要明确二次确认（confirm:true）' };
     }
+    if (wipe) return wipe.promise;
     const r = callBridgeMethod(bridge, 'wipeAllLocalData', JSON.stringify({ confirm: true, includeExternal: !!includeExternal }));
     clearAdmin('wipe-all');
     clearRetryPlan();
     ++epoch;
-    return { ok: r.ok, called: r.called, result: parseBridgeJson(r.value) };
+    const result=parseBridgeJson(r.value);
+    if (!r.ok || !result?.pending || result.requestId==null) return {ok:r.ok && result?.ok===true && !result.pending,called:r.called,result};
+    const {requestId}=result;
+    let resolve;
+    const promise=new Promise(done=>{resolve=done;});
+    function finish(value) {
+      if (wipe?.promise!==promise) return;
+      clearTimeout(timer);
+      wipe=null;
+      resolve(value);
+    }
+    const timer=setTimeout(()=>finish({ok:false,timeout:true,requestId}),options.wipeTimeoutMs ?? 25000);
+    wipe={requestId,promise,finish};
+    bus.emit?.('native:wipe-start',{requestId});
+    return promise;
   }
 
   /**
@@ -789,10 +841,18 @@ export function createAuthFlow(options = {}) {
    * - unverified → 标 pending，但不改绑定学号、不补报，提示用户手动同步或确认。
    */
   function loginWithSchoolResult(result, extra = {}) {
+    if (typeof extra==='string') extra={verifiedAccount:extra};
+    extra=extra || {};
+    const status=typeof result==='string'?result:result?.status;
+    if (result===false || (result?.ok===false && !status && !result.unverified)) result='cancelled';
     if (result === 'cancelled' || (result && typeof result === 'object' && (result.status === 'cancelled' || result.cancelled === true))) {
       return { ok: false, cancelled: true, changed: false, reported: false, status: getStatus(), id: state.id, msg: '已取消教务登录，保持原有账号与状态不变' };
     }
     if (result === 'unverified' || (result && typeof result === 'object' && (result.status === 'unverified' || result.unverified === true))) {
+      const platform=extra.platform || result.platform;
+      const verify=extra.verifyPlatformSession || result.verifyPlatformSession || options.verifyPlatformSession;
+      if (platform && typeof verify==='function') return verifySession(platform,verify);
+      if (platform) return {ok:false,unverified:true,retry:true,platform,msg:'平台会话待核验，请重试'};
       persist({ status: AUTH_STATUS.PENDING, pendingAt: now() });
       if (account && typeof account.markStatus === 'function') {
         try { account.markStatus('pending'); } catch { /* ignore */ }
@@ -801,6 +861,7 @@ export function createAuthFlow(options = {}) {
       return {
         ok: false,
         unverified: true,
+        retry: true,
         status: AUTH_STATUS.PENDING,
         id: state.id,
         changedAccount: false,
@@ -812,13 +873,18 @@ export function createAuthFlow(options = {}) {
     }
 
     const verifiedAccount = String(
-      (result && typeof result === 'object' && result.verifiedAccount)
-      || (extra && extra.verifiedAccount)
+      (result && typeof result === 'object' && (result.verifiedAccount || result.account))
+      || extra.verifiedAccount || extra.account
       || '',
     ).trim();
-    const isConfirmed = result === true
-      ? !!(verifiedAccount && state.id && verifiedAccount === state.id)
-      : !!(result && typeof result === 'object' && (result.status === 'confirmed' || result.confirmed === true));
+    const success=result===true || result?.ok===true;
+    const explicit=['ACCOUNT_CONFIRMED','confirmed'].includes(status) || result?.confirmed===true;
+    if (status==='SESSION_OK' || (success && !explicit && !verifiedAccount) || ((success || explicit) && !state.id)) {
+      persist({status:AUTH_STATUS.PENDING,pendingAt:now()});
+      account?.markStatus?.('pending');
+      return {ok:false,status:'session_ok_pending_owner',needConfirm:true,reported:false,triggerSync:false,msg:'教务会话已建立，请核对本人学号'};
+    }
+    const isConfirmed = result?.ok!==false && (explicit || success && !!verifiedAccount);
 
     if (!isConfirmed) {
       return { ok: false, status: getStatus(), id: state.id, msg: '未收到明确的教务登录成功确认，保持当前状态' };
@@ -834,7 +900,7 @@ export function createAuthFlow(options = {}) {
       };
     }
 
-    persist({ status: AUTH_STATUS.VERIFIED, denyReason: '', denyMsg: '', denyKind: '', lastError: '' });
+    persist({ status: AUTH_STATUS.VERIFIED, schoolOwner:state.id, denyReason: '', denyMsg: '', denyKind: '', lastError: '' });
     if (account && typeof account.markStatus === 'function') {
       try { account.markStatus('verified'); } catch { /* ignore */ }
     } else if (account && typeof account.setUser === 'function' && state.id) {
@@ -849,6 +915,22 @@ export function createAuthFlow(options = {}) {
       try { options.onRequestSync({ reason: 'school-login-confirmed', id: state.id }); } catch { /* ignore */ }
     }
     return { ok: true, status: AUTH_STATUS.VERIFIED, verified: true, id: state.id, triggerSync: true, reported: false };
+  }
+
+  async function verifySession(platform,verify) {
+    let timer;
+    const started=epoch;
+    const failure=(reason,msg)=>({ok:false,platform,unverified:true,retry:true,reason,msg});
+    try {
+      const timeout=new Promise(resolve=>{timer=setTimeout(()=>resolve({timeout:true}),options.verifyTimeoutMs ?? timeoutMs);});
+      const response=await Promise.race([verify(platform),timeout]);
+      if (epoch!==started || disposed) return failure('stale','账号已变更');
+      if (response?.timeout || response?.kind==='timeout') return failure('timeout','平台核验超时，请重试');
+      const valid=/^(zhihuishu|zhs|知到)$/i.test(platform) ? Number(response?.code)===200 && Array.isArray(response.result?.courseOpenDtos ?? response.courseOpenDtos) : response?.ok===true;
+      return valid?{ok:true,verified:true,platform}:failure('business','平台未确认登录，请重新登录');
+    } catch (e) {
+      return /timeout|超时/i.test(String(e))?failure('timeout','平台核验超时，请重试'):failure('network','平台核验失败，请重试');
+    } finally { clearTimeout(timer); }
   }
 
   function isAdmin() {
@@ -995,6 +1077,7 @@ export function createAuthFlow(options = {}) {
   }
 
   function dispose() {
+    wipe?.finish({ok:false,cancelled:true,requestId:wipe.requestId});
     disposed = true;
     for (const fn of disposers) { try { fn(); } catch { /* ignore */ } }
     disposers.length = 0;
@@ -1017,6 +1100,7 @@ export function createAuthFlow(options = {}) {
     reRegister,
     signOut,
     wipeAllData,
+    handleWipeResult,
     loginWithSchoolResult,
     // 重试计划（供定时器 / 网络恢复驱动）
     getRetryPlan,

@@ -1,6 +1,84 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+test('退出和换号检查原生业务失败',()=>{
+  const {flow,rawHost}=makeHarness();
+  for(const value of [{ok:false},'{"ok":false}']) {
+    rawHost.signOutSession=()=>value;
+    for(const r of [flow.signOut(),flow.reRegister({newId:'20990000002'})]) {
+      assert.deepEqual([r.ok,r.partial,r.clearedSession,r.detail.ok],[false,true,false,false]);
+    }
+  }
+});
+test('清空按请求号等待、并发复用、双通道去重、失败与超时',async()=>{
+  const {flow,rawHost,bus}=makeHarness({wipeTimeoutMs:30});
+  let calls=0;
+  rawHost.wipeAllLocalData=()=>JSON.stringify({pending:true,requestId:++calls});
+  const run=()=>flow.wipeAllData({confirm:true});
+  const started=[];
+  bus.on('native:wipe-start',e=>started.push(e.requestId));
+  const first=run();
+  assert.ok(first instanceof Promise);
+  assert.equal(first,run());
+  assert.deepEqual(started,[1]);
+  assert.equal(calls,1);
+  assert.equal(flow.handleWipeResult({requestId:0,ok:true}),false);
+  bus.emit('native:wipe-result',{requestId:1,ok:false});
+  assert.equal(flow.handleWipeResult({requestId:1,ok:true}),false);
+  const failure=await first;
+  assert.equal(failure.ok,false);
+  assert.equal(failure.result.ok,false);
+  const second=run();
+  assert.ok(flow.handleWipeResult('{"requestId":2,"ok":true}'));
+  assert.ok((await second).ok);
+  assert.deepEqual(await run(),{ok:false,timeout:true,requestId:3});
+});
+test('登录四态仅核对本人后同步，升级重建会话并复核',async()=>{
+  const id='20990000001',h=makeHarness(),f=h.flow;
+  await f.registerLocal(id);
+  let count=0;
+  h.bus.on('sync:request',()=>count++);
+  assert.ok(f.loginWithSchoolResult(false,id).cancelled);
+  assert.ok(f.loginWithSchoolResult('unverified').retry);
+  assert.equal(f.loginWithSchoolResult({status:'SESSION_OK',account:id}).status,'session_ok_pending_owner');
+  assert.equal(f.getState().id,id);
+  assert.ok(f.getState().ticket);
+  assert.equal(count,0);
+  for(const input of [true,'ACCOUNT_CONFIRMED',{ok:true,account:id}]) assert.ok(f.loginWithSchoolResult(input,id).verified);
+  assert.equal(count,3);
+  const upgraded=createAuthFlow({...h,ver:'3.1',httpJson:async()=>({ok:false,too_old:'false',reason:'device_limit'})});
+  assert.equal(h.storage.read(AUTH_STORAGE_KEY).value.schoolOwner,id);
+  assert.equal((await upgraded.recheck()).reason,'device_limit');
+});
+test('知到空课表会话有效，业务失败和超时可重试',async()=>{
+  const {flow}=makeHarness({verifyTimeoutMs:10});
+  const check=value=>flow.loginWithSchoolResult('unverified',{platform:'zhs',verifyPlatformSession:()=>value});
+  assert.ok((await check({code:200,result:{courseOpenDtos:[]}})).verified);
+  for (const r of [{code:401,courseOpenDtos:[]},{code:200}]) assert.equal((await check(r)).reason,'business');
+  assert.equal((await check(new Promise(()=>{}))).reason,'timeout');
+});
+test('短信原生待授权后可重试，同步失败不缓存',async()=>{
+  let calls=0;
+  const g=createGateFlow({storage:new Map(),bridge:{readPickupSms:()=>++calls===1?'{"needPerm":true}':'{"pending":true}'}});
+  const confirm=()=>g.requestOptionalPermission('sms',{confirmed:true});
+  g.requestOptionalPermission('sms');
+  assert.ok((await confirm()).requested);
+  assert.ok((await confirm()).granted);
+  assert.equal(calls,2);
+  let retries=0;
+  const gate=createGateFlow({storage:new Map()});
+  gate.setPermissionRequester(()=>++retries===2);
+  gate.requestOptionalPermission('sms');
+  for(const expected of [false,true]) assert.equal((await gate.requestOptionalPermission('sms',{confirmed:true})).granted,expected);
+  assert.equal(retries,2);
+});
+test('政策写失败和回读丢失均拒绝通过',()=>{
+  for(const ok of [false,true]) {
+    const gate=createGateFlow({storage:{write:()=>({ok}),read:(_,d)=>d}});
+    assert.equal(gate.acceptPolicy().ok,false);
+  }
+});
+
 import { createEventBus, TOPICS } from '../../web/src/core/bus.js';
 import { createHostBridge } from '../../web/src/platform/host.js';
 import { createStorage } from '../../web/src/platform/storage.js';

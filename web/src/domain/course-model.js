@@ -26,7 +26,8 @@ export function validCourse(c, max = MAX_WEEKS) {
     && validList(c.weeks,max) && periodsOf(c).length && ['teacher','room'].every(k => c[k] == null || typeof c[k] === 'string'));
 }
 
-const groupKey = c => JSON.stringify([c.term,c.week,c.day,c.courseKey,c.name,c.teacher,c.room]);
+export const courseIdentity=c=>String(c.courseRef || c.courseKey || c.courseId || c.id || c.name || '').trim();
+const groupKey = c => JSON.stringify([c.term,c.week,c.day,courseIdentity(c)]);
 export function mergeSameCourseBlocks(instances) {
   const groups = new Map();
   for (const c of instances) {
@@ -50,7 +51,8 @@ export function buildCourseInstances(courses) {
   for (const c of courses) {
     if (!validCourse(c)) continue;
     const {day, name, teacher='', room='', term=''} = c;
-    const courseKey = c.courseKey || c.courseId || c.id || stableHash(JSON.stringify([name,teacher,room]));
+    const courseKey = !c.courseRef && !c.courseKey && !c.courseId && !c.id && (teacher || room)
+      ? stableHash(JSON.stringify([name,teacher,room])) : courseIdentity(c);
     for (const week of c.weeks) rows.push({courseKey, name, teacher, room, day, week, term, periods:periodsOf(c)});
   }
   return mergeSameCourseBlocks(rows);

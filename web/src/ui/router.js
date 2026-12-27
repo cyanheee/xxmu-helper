@@ -52,16 +52,19 @@ export function createRouter(deps = {}) {
 
   function findTab(id) {
     if (id == null) return null;
-    const key = String(id);
-    if (byId.has(key)) return byId.get(key);
-    for (const t of tabs) {
-      if (Array.isArray(t.aliases) && t.aliases.map(String).includes(key)) return t;
+    const seen=new Set();
+    let key=String(id);
+    while (!seen.has(key)) {
+      seen.add(key);
+      if (byId.has(key)) return byId.get(key);
+      for (const t of tabs) {
+        if (Array.isArray(t.aliases) && t.aliases.map(String).includes(key)) return t;
+      }
+      if (!Object.prototype.hasOwnProperty.call(extraAliases,key)) return null;
+      key=String(extraAliases[key]);
     }
-    if (Object.prototype.hasOwnProperty.call(extraAliases, key)) {
-      const mapped = extraAliases[key];
-      if (mapped && String(mapped) !== key) return findTab(mapped);
-    }
-    return null;
+    warn('页签别名循环，已回退默认页',{id});
+    return byId.get(String(deps.defaultTab)) || tabs[0] || null;
   }
 
   function elIdOf(tab) {

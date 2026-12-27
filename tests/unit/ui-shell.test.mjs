@@ -5,6 +5,41 @@ import { createPopManager } from '../../web/src/ui/pop-manager.js';
 import { createSheetManager, guard as guardSession } from '../../web/src/ui/sheet-manager.js';
 import { createRouter } from '../../web/src/ui/router.js';
 import { createToolCardHost } from '../../web/src/ui/tool-card-host.js';
+import { launchBrowser } from '../e2e/helpers/browser.mjs';
+import { build } from 'esbuild';
+
+test('别名环回退默认页并告警',()=>{
+  const router=createRouter({tabs:[{id:'kb'}],aliases:{a:'b',b:'a'},defaultTab:'kb',silentWarnings:true});
+  assert.equal(router.resolveTab('a'),'kb');
+  assert.match(router.warnings.join(''),/循环/);
+});
+
+test('无头 Chromium：弹层连续回退保留正文、输入与事件',async()=>{
+  const bundle=await build({stdin:{contents:`import {createSheetManager} from './web/src/ui/sheet-manager.js'; window.sm=createSheetManager({doc:document});`,resolveDir:process.cwd()},bundle:true,format:'iife',write:false});
+  const browser=await launchBrowser();
+  try {
+    const page=await browser.newPage();
+    await page.evaluate(bundle.outputFiles[0].text);
+    const results=await page.evaluate(()=>{
+      const a=sm.open({text:'甲'}),input=document.createElement('input'),button=document.createElement('button');
+      let count=0;
+      button.addEventListener('click',()=>count++);
+      a.bodyEl.append(input,button);
+      input.value='草稿';
+      const b=sm.open({text:'乙'});
+      sm.open({text:'丙'});
+      const back=h=>{
+        sm.handleBack();
+        const body=document.querySelector('#sh-body');
+        return [h.bodyEl.isConnected,body.textContent,body.innerText];
+      };
+      const rows=[back(b),back(a)];
+      document.querySelector('#sh-body button').click();
+      return [rows,document.querySelector('#sh-body input').value,count];
+    });
+    assert.deepEqual(results,[[[true,'乙','乙'],[true,'甲','甲']],'草稿',1]);
+  } finally { await browser.close(); }
+});
 
 /* ============================================================
  * 轻量假 DOM：覆盖本组模块用到的标准 DOM API，同时可检验监听器解绑

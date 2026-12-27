@@ -1,0 +1,10 @@
+{
+  "calendar":{"owner":"A","termId":"2026-2027-1","startDate":"2026-08-31","totalWeeks":21},
+  "storageExample":{"v":2,"ops":[{"op":"holiday","dates":"2026-08-31","name":"假期","v":2,"dateStart":"2026-08-31","dateEnd":"2026-08-31","date":"2026-08-31","owner":"A","term":"2026-2027-1","termId":"2026-2027-1"}]},
+  "cases":[
+    {"name":"四目标只命中一节","inputCourses":[{"courseId":"C","name":"甲","weeks":[1],"day":1,"periods":[1]}],"ops":[{"op":"move","courseRef":"C","from":{"weeks":[1,2],"day":1,"periods":[1,2]},"to":{"weeks":[4,3],"day":2,"periods":[6,5]}}],"expectedInstancesSummary":["甲:3:2:5-5"]},
+    {"name":"目标不足保留余节","inputCourses":[{"name":"甲","weeks":[1,2],"day":1,"periods":[1,2]}],"ops":[{"op":"move","name":"甲","weeks":[1,2],"to":{"weeks":[3],"periods":[5]}}],"expectedInstancesSummary":["甲:1:1:2-2","甲:2:1:1-2","甲:3:1:5-5"]},
+    {"name":"隔离其他账号和学期","inputCourses":[{"name":"甲","weeks":[1],"day":1,"periods":[1]}],"ops":[{"op":"stop","owner":"B","termId":"2026-2027-1","name":"甲","weeks":[1]},{"op":"stop","owner":"A","termId":"2026-2027-2","name":"甲","weeks":[1]}],"expectedInstancesSummary":["甲:1:1:1-1"]},
+    {"name":"整批回滚","inputCourses":[{"name":"甲","weeks":[1],"day":1,"periods":[1]}],"ops":[{"op":"stop","name":"甲","weeks":[1]},{"op":"holiday","weeks":[99]}],"rejected":true,"expectedInstancesSummary":["甲:1:1:1-1"]}
+  ]
+}

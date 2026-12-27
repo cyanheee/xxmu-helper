@@ -31,17 +31,25 @@ export function createScheduleStore({storage,bridge=storage.bridge,snaps,account
       } catch { warnings.push('课表文件读取失败'); return null; }
     }
     const valid=s=>matches(s,ctx) && assessCandidate(s,null,calendar.value.totalWeeks).canReplace;
-    const internal=[record.lastGood?.data,file('cachedSchedule')].filter(s=>valid(s) && (s.owner || s.user) && (s.term || s.termId))
+    const cached=file('cachedSchedule'), rev=record.lastGood?.meta?.revId;
+    const orphan=(cached?._rev || rev) && cached?._rev!==rev;
+    if (orphan && cached) warnings.push('课表文件版本不一致，已优先使用成功快照');
+    const internal=[record.lastGood?.data,orphan?null:cached].filter(s=>valid(s) && (s.owner || s.user) && (s.term || s.termId))
       .sort((a,b)=>timestamp(b)-timestamp(a))[0];
     if (internal) sources.push({id:'internal',sourceLabel:'教务同步',data:internal});
     const external=file('externalSchedule');
-    if (valid(external) && Number.isFinite(timestamp(external)) && (!internal || timestamp(external)>timestamp(internal))) sources.unshift({id:'external',sourceLabel:'外部导入',data:external});
-    const active=sources.find(s=>selected?.scope===domain(ctx) && selected.id===s.id) || sources[0];
+    if (valid(external) && Number.isFinite(timestamp(external))) {
+      const needsConfirm=!(external.owner || external.user || (external.term && external.synced_at>0));
+      const entry={id:'external',sourceLabel:'外部导入',data:external,needsConfirm};
+      if (needsConfirm) sources.push(entry);
+      else if (!internal || timestamp(external)>timestamp(internal)) sources.unshift(entry);
+    }
+    const active=sources.find(s=>selected?.scope===domain(ctx) && selected.id===s.id) || sources.find(s=>!s.needsConfirm);
     const r=readOps(storage);
     if (r.status==='corrupt') warnings.push('改课记录损坏，请检查原文');
     if (r.v===1 && r.ops.length) warnings.push('请先预览旧改课记录并确认所属账号和学期');
     const cal={...calendar.value,owner:ctx.account};
-    const effective=applyOps(active?.data.courses || [],r.v===2 ? r.ops : [],cal);
+    const effective=applyOps(active?.data.courses || [],r.ops,cal);
     return {...active,sources,instances:effective.instances,warnings:warnings.concat(effective.warnings),lastAttempt:record.lastAttempt};
   }
 
@@ -53,7 +61,7 @@ export function createScheduleStore({storage,bridge=storage.bridge,snaps,account
   }
 
   function persist(json) {
-    if (bridge.has('saveScheduleAtomic')) return bridge.call('saveScheduleAtomic',json).value===true;
+    if (bridge.has('saveScheduleAtomic')) return bridge.call('saveScheduleAtomic',json).value===true && bridge.call('cachedSchedule').value===json;
     const old=bridge.call('cachedSchedule');
     if (!old.ok) return false;
     const saved=bridge.call('saveCachedSchedule',json);
@@ -75,13 +83,21 @@ export function createScheduleStore({storage,bridge=storage.bridge,snaps,account
     const verdict=assessCandidate(parsed,prev,cal.value.totalWeeks);
     if (!verdict.canReplace) return failure('structure',verdict.reason);
     const committedAt=clock.nowMs();
-    const data={...parsed,owner:ctx.account,user:ctx.account,term:ctx.term,committedAt,synced_at:Math.floor(committedAt/1000),
+    const before=bridge.call('cachedSchedule');
+    if (!before.ok) return failure('rejected','无法备份原课表');
+    const revId=`${committedAt}-${Math.random().toString(36).slice(2)}`;
+    const data={...parsed,_rev:revId,owner:ctx.account,user:ctx.account,term:ctx.term,committedAt,synced_at:Math.floor(committedAt/1000),
       courses:parsed.courses.map(c=>({...c,periods:periodsOf(c)})),times:parsed.times?.length ? parsed.times : prev?.times || []};
     const json=JSON.stringify(data);
     if (json.length>4000000 || !persist(json)) return failure('rejected','课表保存未通过校验');
-    if (!current(ctx)) return stale;
-    const w=snaps.commitSuccess(key,data,{owner:ctx.account,term:ctx.term,count:data.courses.length,committedAt});
-    if (!w.ok) return failure('rejected','课表文件已保存，快照写入失败');
+    let w;
+    try {
+      if (current(ctx)) w=snaps.commitSuccess(key,data,{owner:ctx.account,term:ctx.term,count:data.courses.length,committedAt,meta:{revId}});
+    } catch { w={ok:false}; }
+    if (!w?.ok) {
+      const rolledBack=persist(before.value || '');
+      return {...(w?failure('rejected',rolledBack?'快照写入失败，已恢复旧课表':'快照写入失败，文件恢复失败'):stale),rolledBack};
+    }
     const loginMarked=storage.writeRaw('kb_ok',String(committedAt));
     selected=null;
     account.markStatus('verified');
