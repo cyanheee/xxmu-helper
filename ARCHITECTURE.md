@@ -45,3 +45,34 @@
 - 纯 Node 测试不需要 `npm install` 即可运行（Node 26 原生支持 ESM）；只有运行 `tools/build_web.mjs` 需 esbuild（在各自 worktree 根执行 `npm install --registry=https://registry.npmmirror.com --no-audit --no-fund` 即可，已配置 `package.json` devDeps）。
 - Windows 会话环境 PATH 可能不含 node/git：在 shell 命令开头加 `set PATH=C:\Program Files\nodejs;C:\Program Files\Git\cmd;C:\Users\Administrator\AppData\Local\Programs\Python\Python311;%PATH%`（或用绝对路径 `C:\Program Files\nodejs\node.exe`）。
 - 只在自己 worktree 内工作；完成后在**自己分支** `git add <明确文件>` + `git commit`（不要 `git add -A` 把临时垃圾提交），**严禁 git push、严禁部署 Worker/Pages、严禁运行发布脚本、严禁改 keystore 密码**。
+
+---
+
+# Wave 2 UI 模块契约（所有 UI 开发分支必须遵守）
+
+## 原则
+1. 新 UI 代码写在 `web/src/ui/` 各自专属子目录，标准 ESM，页面通过 `initXxxPage(ctx)` 工厂函数导出并返回 `{ mount(), unmount(), onTabEnter(opts), onTabLeave(), refresh(reason), dispose() }`（按需实现，所有回调可选但 `mount`/`dispose` 必填）。
+2. 页面 DOM 挂载点：`web/src/shell.html` 保留旧 `index.html` 的所有静态容器与 ID（336 个 ID 原样保留，删除旧 `<script src>` 改为加载 `bundle.css` 与 `bundle.js`，删除末尾内联 `SKIN.init/THEME.init` 调用改由启动器调一次）。页面模块复用容器内已有的固定控件 ID 或往指定容器渲染内部内容，不擅自改 `shell.html`（除 UI-C 所有者）。
+3. **禁止在页面模块顶层读写 `window.Host` 或注册 `window.__onXxx` 全局回调**。全局原生回调统一由 `boot.js` 单点注册并通过 `ctx.bus` / `ctx` 分发（原生回调映射见下）。页面只订阅 `bus` 事件和用注入的 `ctx` 服务。
+4. 主题与皮肤对页面透明：页面只使用 CSS 变量/class 渲染内容，通过 `bus` 监听 `TOPICS.THEME_CHANGED`/`SKIN_CHANGED` 重算少量状态；设置按钮调用 `ctx.theme?.setMode?.(...)` 与 `ctx.skin?.setSkin?.(...)`（可选链调用）。所有 HTML 字符串拼接外部/教务文本必须经过 `esc()`（`web/src/core/util.js`），优先用 `textContent`/`el()` 建节点。
+
+## AppContext `ctx` 形状（`boot.js` 创建，传给每个 `initXxx(ctx)`）
+- 基础设施：`ctx.doc`, `ctx.bridge`（`createHostBridge`：`call(name,...args)` -> `{ok,value}`、`has`、`getPref`、`setPref`(boolean 回读)、`raw`）, `ctx.storage`（`createStorage`：`read/write/readRaw/writeRaw/remove`）, `ctx.bus`（`EventBus`）, `ctx.clock`, `ctx.account`, `ctx.epoch`, `ctx.snaps`。
+- 网络与来源：`ctx.net`（`services/net.js`：`request(url, opts)` 返回统一 `Result`，`handleHttpDone(key, raw)` 供 boot 挂到 `window.__onHttpDone`）, `ctx.hub`（`services/sources.js`：`define/get/list/status/live/bind/refresh/refreshAll/auto/autoDiag/logout/openLogin`）, `ctx.api`（`api/client.js`：管理会话、留言分页、`decideClientUpdate`、`previewUpdateSafety` 等）。
+- 领域层：
+  - `ctx.cal`：`domain/calendar.js` 学期对象读写辅助（`readCalendar(storage)`、`saveCalendar(storage, cal, bus)`、`weekOfDate(date, startStr, totalWeeks)`）——页面通过 `ctx.calState()` 或 `ctx.scheduleStore` 获取当前 `{startDate, totalWeeks, termId, confirmed}`，写学期设置时统一调 `saveCalendar` 后触发 `ctx.scheduleStore.reload()`（以 scheduleStore 实际接口为准，读取其源码适配）。
+  - `ctx.scheduleStore`（`domain/schedule-store.js` 实例）、`ctx.lesson`（`domain/lesson-cmd.js` 模块命名空间或实例封装：`readOps/previewOps/applyOps` 等）、`ctx.hwStore`（`domain/homework.js` 实例）、`ctx.gradesStore`（`domain/grades.js` 实例）、`ctx.todoStore`（`domain/todo.js` 实例）、`ctx.focus`（`domain/focus.js` 实例）。
+- 校园服务实例：`ctx.water`（`adapters/water.js` `createWaterController` 实例，订阅 `bus` `'water:changed'` 事件更新 UI）、`ctx.elec`、`ctx.kd`、`ctx.wiki`、`ctx.free`。
+- 提醒/导出/备份/诊断：`ctx.reminderSvc`（`services/reminders.js` 实例，`apply/updateSettings/markDelivered/lastPlanResult`），ICS 用 `services/ics.js` 的 `buildIcs(...)` 纯函数，备份用 `ctx.backup`（`backup/manager.js` 实例，字符串级 IO：`io={ read:(k)=>bridge.getPref(k)||null, write:(k,v)=>bridge.setPref(k,v), remove:(k)=>bridge.removePref(k) }`，**不要给 `bridge.setPref` 的值加引号或二次 JSON.stringify**），诊断用 `services/diagnostics.js`。
+- 授权/门控/隐私：`ctx.authFlow`、`ctx.gateFlow`（`ui/auth-flow.js`、`ui/gate-flow.js`）、政策页用 `ui/privacy-policy.js` 的 `renderPrivacyPolicyHtml()`。
+- UI 壳服务：`ctx.pop`（`ui/pop-manager.js`：`alert(opts)/confirm(opts)/toast(text,opts)/handleBack()`）、`ctx.sheet`（`ui/sheet-manager.js`：`open(opts)` 返回 handle，`sheet.guard(handle, task, onResult)` 防迟到覆盖）、`ctx.router`（`ui/router.js`：`go(tabId, opts)/pushSub/back/current`）、`ctx.theme` 与 `ctx.skin`（UI-C 提供，设置页用可选链调用）。
+
+## 原生全局回调单点映射（只许 `boot.js` 注册一次，再分发给对应模块）
+- `window.__onHttpDone` -> `ctx.net.handleHttpDone(key, raw)`
+- `window.__onResume` -> `bus.emit(TOPICS.APP_RESUME)`（`boot.js` 统一管理 Android 生命周期钩子；模块订阅 `TOPICS.APP_RESUME`，绝不直接给 `window.__onResume` 赋值！）
+- `window.__onPause` -> `bus.emit(TOPICS.APP_PAUSE)`
+- `window.__onLoginDone` / 教务验证回调 -> `authFlow.loginWithSchoolResult` + 教务同步触发（具体参数以合并后的 `MainActivity` 回调签名为准，先读 Java 源码核对！）
+- `window.__onPickupSms` -> `kd.handleSms(...)`（注意 `MainActivity` 新版 `readPickupSms` 是异步回调返回 JSON 字符串/对象，核对 Java 实现！）
+- `window.__onWipeDone` -> `wipe` Promise resolve 分发器（`wipeAllLocalData` 返回 `{pending:true, requestId}`，最终结果走 `__onWipeDone`！）
+- `window.__onApkDownload(ok, message)` -> 更新视图模块回调（注意新版 Java `ok=true` 只代表已拉起系统安装器，**UI 不得显示「安装成功」**，显示「已打开安装器，请在系统界面完成安装」）
+- 快递轨迹回调 `__onKdTrace` -> `kd.handleTrace(...)`（核对旧 `MainActivity` 回调名是否一致）
