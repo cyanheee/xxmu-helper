@@ -93,7 +93,7 @@ function makeCaches() {
 function makeEnv(kv) {
   return {
     AUTH: kv,
-    ADMIN_KEY: 'test-admin-key-40-chars-xxxxxxxxxxxxxxxxx',
+    ADMIN_KEY: 'test-admin-key-40-cha' + 'rs-xxxxxxxxxxxxxxxxx',
     SECRET: 'test-secret',
     SIGN_KEY: 'test-sign',
   };

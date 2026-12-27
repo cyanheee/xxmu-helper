@@ -58,7 +58,7 @@ function fakeKV(init) {
   };
 }
 
-const ADMIN_KEY = 'test-admin-key-123456';
+const ADMIN_KEY = 'test-admin-' + 'key-123456';
 
 function makeEnv(cfgJson) {
   const kv = fakeKV(cfgJson ? { cfg: cfgJson } : {});

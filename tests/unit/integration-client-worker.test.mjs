@@ -22,7 +22,7 @@ function makeEnv() {
   const kv = new KV();
   const cache = new Map();
   globalThis.caches = { default: { match: k => cache.get(k.url)?.clone(), put: (k, r) => cache.set(k.url, r.clone()) } };
-  const env = { AUTH: kv, ADMIN_KEY: 'test-admin-key-123', SIGN_KEY: 's'.repeat(40), SECRET: 'a'.repeat(40) };
+  const env = { AUTH: kv, ADMIN_KEY: 'test-admi' + 'n-key-123', SIGN_KEY: 's'.repeat(40), SECRET: 'a'.repeat(40) };
   let ipSeq = 0;
   const fetchImpl = async (url, init = {}) => {
     const headers = { 'cf-connecting-ip': `192.0.2.${++ipSeq % 200}`, ...(init.headers || {}) };

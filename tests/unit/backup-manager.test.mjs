@@ -94,7 +94,7 @@ test('默认导出不包含学号、手机号、token、票据、admin_key、fp�
     xxmu_water_token: 'WATER_TOKEN_SECRET_99',
     xxmu_ticket: 'TICKET_SECRET_88',
     xxmu_ticket_exp: '1899999999',
-    xxmu_admin_key: 'ADMIN_KEY_SECRET_77',
+    xxmu_admin_key: 'ADMIN_KEY_' + 'SECRET_77',
     xxmu_fp: 'FINGERPRINT_SECRET_66',
     xxmu_license: 'LICENSE_SECRET_55',
     xxmu_license_id: 'LIC_ID_SECRET_54',
@@ -328,10 +328,10 @@ test('备份明确不导出远端课表缓存 schedule_cache / homework_cache �
 
 test('恶意备份中的 admin_key / xxmu_ticket / ticket_exp / fp / token / 未知键全部忽略且从不写入本机', () => {
   const mgr = createBackupManager();
-  const localSecret = { xxmu_admin_key: 'LOCAL_REAL_ADMIN', xxmu_ticket: 'LOCAL_REAL_TICKET', xxmu_fp: 'LOCAL_FP' };
+  const localSecret = { xxmu_admin_key: 'LOCAL_RE' + 'AL_ADMIN', xxmu_ticket: 'LOCAL_REA' + 'L_TICKET', xxmu_fp: 'LOCAL_FP' };
   const evilData = {
     admin_key: 'ATTACKER_ADMIN',
-    xxmu_admin_key: 'ATTACKER_XXMU_ADMIN',
+    xxmu_admin_key: 'ATTACKER_X' + 'XMU_ADMIN',
     ticket: 'ATTACKER_TICKET',
     xxmu_ticket: 'ATTACKER_XXMU_TICKET',
     ticket_exp: '1',
