@@ -30,7 +30,7 @@
 ---
 ### v2.17.0（2026-11-24）—— 管理后台连不上服务器 Timeout 修复 + 管理口令更换
 
-**触发**：用户 m00836 原话「这个不稳定，能改改吗。管理员口令能改吗，或者只绑定到我这个设备和学号上，20990009019，或者加个密码572833261lnx」。管理后台截图红字「连不上服务器：Timeout:请求超时（口令先留着，稍后再点一次『保存口令并连接』）」。
+**触发**：用户 m00836 原话「这个不稳定，能改改吗。管理员口令能改吗，或者只绑定到我这个设备和学号上，20990000001，或者加个密码572833261lnx」。管理后台截图红字「连不上服务器：Timeout:请求超时（口令先留着，稍后再点一次『保存口令并连接』）」。
 
 **一、Timeout 根因与修复（`web/auth.js`）**：
 - 根因是 `fetchAny` 的 `liveHost` 写法：「探通一个入口就只打这一个，不回切」。一旦记住的入口后来 DNS污染/校园网抖动导致 25 秒超时（`Http.java` connect/read TIMEOUT=25000），请求直接失败，连另一个好端端的入口都不试——管理后台每次操作都实时联网验 `x-admin-key`，于是动辄 Timeout。
@@ -38,7 +38,7 @@
 
 **二、管理口令更换（服务端 secret，不进分发包）**：
 - 把服务端 `ADMIN_KEY` 重设为孤汩指定的新口令（Cloudflare Worker secret，只存服务端 + 本机 `xxmu_admin_key` pref，绝不写进前端源码或 APK）。`isAdmin`/`/v1/admin/*`/管理员票据 `makeTicket(...,'admin')` 的校验口径不变，服务端仍是唯一权威。
-- 孤汩的学号 `20990009019` 本就在管理员名单（`adm:` KV），「只绑定这台设备和学号」由现有管理员票据（绑 `fp` 设备指纹）+ 管理员学号名单满足，无需新增绑定逻辑。
+- 孤汩的学号 `20990000001` 本就在管理员名单（`adm:` KV），「只绑定这台设备和学号」由现有管理员票据（绑 `fp` 设备指纹）+ 管理员学号名单满足，无需新增绑定逻辑。
 
 **三、版本与门禁**：versionCode 21700 / versionName 2.17.0（manifest/about.js/index.html aboutVer 三处）；`test_hostfail.js` 44 项、`check_web.js` 双入口与 saveKey 断言保持；全部门禁 + 包内校验通过后出包。
 
@@ -2132,7 +2132,7 @@ v1.1.84 的 `hideBroken()` 是内联循环，只在 `onPageFinished` 那一刻�
 三件一起做完，同一版 1.1.63 / 1163 出包。用户原话与触发：m00002「照片墙/留言板改左右横滑，一次展示四个/三条，两侧预览一点点上一页下一页，一定要美观」，给了 A/B/C 三方案后 m00085「a吧，但是做的美观一点，就像老式洗相片的店里那样，有夹子夹着照片的那种」；m00336「只显示他们教务网绑定的账号，不显示软件登录时输入的学号，不然这种乱填的不好管理，把之前有问题的都改了」；m00914「就是在名单那里加一个校准，把有异常的单独挑出来在一个二级菜单里面，主菜单列表那就显示正常的，计数也分开计数」。
 
 1. **WIKI 横滑（选 A + 暗房晾相绳 / 木夹 / 雾紫圆点）**：`web/wiki.js` 新增 `railPages/makeRail/railDots/photoHang`；`photosSection()` 用 `makeRail(PHOTOS,4,{ph-rail>ph-page>ph-grid,cell:photoCard,hang:photoHang}) + railDots`，`fbSection()` 用 `makeRail(FBS,3,{fb-rail>fb-page>fb-list,cell:fbCard}) + railDots`。保留 `.ph-grid/.ph-sec` 类名与 photoCard/fbCard 原结构、刷新/上传/审核/分页轮询全部不动。`web/app.css` v1.1.63 段：`:root`/深色 `--cord/--clip/--clip-line`、`.ph-rail/.fb-rail` flex + overflow-x + snap + 露边（22px/18px）、`.ph-page` flex:0 0 100%、`.rail-dots` 雾紫圆点、`.ph-hang::after` 麻绳 / `::before` 木夹、`.ph-sec::before` 雾光紫渐变、经典西部档覆盖。`web/nova-organs.js` `sync()` 改 `querySelectorAll('.ph-grid')` 全挂 `.nv-polaroid-grid`（保留 `querySelector('.ph-grid')` 字面量给 `test_nova_organs.js:292` 门禁）；`nova-organs.css` `:nth-child(even)→.ph-hang`、`touch-action:pan-y→pan-x pan-y`（pan-y 会挡横滑）。
-2. **名单只认教务绑定号（kb:1）**：根因 `server/worker.js handleList` 此前无过滤全回 idx（idx=进门手填号），v1.1.62 `renameFrom` 只按 oddShape 放行，11 位 20xx 开头的乱填号 `20990009030/20990009000/20990009013` 漏过；教务真号只存本机 LICENSE `K_ACCT_KB` 从不上报。改法：worker 加 `isKbId(/^20\d{2}\d{7}$/)`、`bindKbRow`（真号行置 kb:1 清手填残留）、`handleKbBind` + `/v1/kbbind`、`handleActivate` 接 b.kb 放宽 renameFrom 护栏、`handleList` 只回 `kb===1 && isKbId` 的行 + hidden；`auth.js` 加 `kbAccount()/reportKb()`、activate 带 kb、`alignKbAccount` 放宽护栏、开机兜底静默补报；`sync.js __onLoginDone` 补报；`app.js` 加 `adm-kb`「教务已绑定」徽章 + `#admListHidden`；`index.html` 加 `#admListTip/#admListHidden`；`app.css` 加 `.adm-kb/.adm-tip/.adm-hidden`。老用户靠开机兜底/align/登录三路回填，纯乱填号永不打标自然消失。
+2. **名单只认教务绑定号（kb:1）**：根因 `server/worker.js handleList` 此前无过滤全回 idx（idx=进门手填号），v1.1.62 `renameFrom` 只按 oddShape 放行，11 位 20xx 开头的乱填号 `2099000109/2099000110/2099000111` 漏过；教务真号只存本机 LICENSE `K_ACCT_KB` 从不上报。改法：worker 加 `isKbId(/^20\d{2}\d{7}$/)`、`bindKbRow`（真号行置 kb:1 清手填残留）、`handleKbBind` + `/v1/kbbind`、`handleActivate` 接 b.kb 放宽 renameFrom 护栏、`handleList` 只回 `kb===1 && isKbId` 的行 + hidden；`auth.js` 加 `kbAccount()/reportKb()`、activate 带 kb、`alignKbAccount` 放宽护栏、开机兜底静默补报；`sync.js __onLoginDone` 补报；`app.js` 加 `adm-kb`「教务已绑定」徽章 + `#admListHidden`；`index.html` 加 `#admListTip/#admListHidden`；`app.css` 加 `.adm-kb/.adm-tip/.adm-hidden`。老用户靠开机兜底/align/登录三路回填，纯乱填号永不打标自然消失。
 3. **名单「校准」二级菜单（m00914）**：服务端 `handleList` 加 `const odd = idx.filter(e => !e || e.kb !== 1 || !isKbId(e.id));`（bound 补集整批回传），`oddRows` map 带 `reason: (!e || !isKbId(e.id)) ? 'odd' : 'unbound'` + 同款 at 降序，返回体加 `oddCount: oddRows.length, oddRows: oddRows`（hidden 保留兼容门禁）。前端 `index.html` 名单卡加 `.chips.adm-subtabs#admListTab` 两按钮「正常名单 #admNormalCnt」/「校准·异常 #admOddCnt」，把原 admFind/admFilter/admList 包进 `#admNormalPane`，新增 `#admOddPane`（默认 none）内 `#admOddList`；`app.js` 加 `let ODD=[]` / `let LIST_TAB='normal'`，refreshStats/refreshList 都收 `ODD = res.oddRows || []`、分别写两个计数徽章、`renderList()` 后加 `renderOdd()`，新增 `renderOdd()`（ODD.slice().sort(listNewFirst)，每行带 `.adm-odd`「格式异常（手填）」/「未绑教务」+ 停用/解封 + 详情）与 `switchListTab(t)`，init 绑 `#admListTab button`；`app.css` 加 `.adm-subtabs/.adm-tab-cnt/#admOddPane admFadeIn`（两档皮肤 .chips button.on 都已有覆盖）。`auth.js` 未改（getJson 全字段透传）。
 4. **门禁三处补锁**：`tools/test_kb_bind.js` 39→59 passed（4 组 20 条：服务端补集 / 计数分开 / reason 两值真跑混合样本 / 前端二级菜单与样式；含 `res.count + res.oddCount === 4 && res.hidden === res.oddCount` 无重复无遗漏约束）；`tools/verify_apk.py` 三处符号锁（assets/app.js 加 renderOdd/switchListTab/ODD/admOddCnt，assets/index.html 加 4 个校准 id，WORKER_SYMBOLS 加 `const odd = idx.filter(` / `oddCount` / `oddRows`）；`tools/check_web.js` 在 v1.1.63 段后插「名单校准二级菜单」块，用 `cssTxt2/idx2` 避免与已有 `appCss/cssTxt/idx` 变量冲突，14 条 has() + 1 条反查 `admListCnt').textContent = LIST.length + ' 人'`（校准不能污染 test_admin_list 依赖）。**门禁死代码字面量全部原处保留**：`listNewFirst/looksOddId/'adm-odd','格式异常（手填）'/'adm-at'/LIST.slice().sort(listNewFirst)/'还没有人通过教务网绑定'/已隐去 `；`check_web.js:1550` 禁后端退回 id 字典序。
 5. **两档 390px 实拍逐块核对通过**（YG 外观交付硬要求）：夹具 `design/sketch/make_nova_real.js` 的 `organ==="polaroid"` 分支重写为 `.ph-rail>3×.ph-page>.ph-grid>4×.ph-hang>.ph-card`（12 张 3 页）+ `.fb-rail>3×.fb-page>.fb-list>.fb-card`（9 条 3 页）+ 各 3 圆点中间 .on；`shoot-nova-one.ps1` 无头 Edge 390x1500 出图。产物 `design/sketch/shots/wiki-rail-nova-light.png` 390x1500 / 269211 字节 / SHA-256 `105bcc9b430083d6…acb6473f`、`wiki-rail-nova-dark.png` 390x1500 / 184806 字节 / SHA-256 `e2e2f47f41a236c2…ae430`。逐块核对：中间页 2×2 四张白相纸、歪角 rotate、木夹 ::before、晾相麻绳 ::after、图注、左右各露相邻页约 22px、3 圆点中间拉长胶囊 .on；留言板中间页 3 条、后两条带「管理员回复」绿框；顶栏/搜索/CAMPUS WIKI 标签条/POLAROID MALL 器官条/资料卡齐全。浅色米白雾光紫 `#EBEDE9/#DDDFDA/#E9EBE6`，深色紫夜舱 `#1A1430/#2A234B/#302620` 紫色木夹与圆点明显，深色 HTML 硬写 `data-theme="dark"` 独立复核。`--dump-dom` 实测 ph-page=3/fb-page=3、ph-hang=12/fb-card=9、nv-polaroid-grid=3、data-shot-scroll=346/354。
@@ -3650,11 +3650,11 @@ href 不触发混合内容拦截）。
 ```powershell
 # pwsh 里直接把 JSON 写在 --data-binary 后面会被引号解析吃掉，
 # 报 {"ok":false,"msg":"没有合法学号"} —— 假故障。必须先落成无 BOM 文件。
-[IO.File]::WriteAllText('D:\_st.json','{"ids":["20990009018"]}',(New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText('D:\_st.json','{"ids":["2099000112"]}',(New-Object Text.UTF8Encoding($false)))
 curl.exe -s -H "x-admin-key: <口令>" --data-binary "@D:\_st.json" https://xxmu-auth.pages.dev/v1/admin/state
 ```
 
-返回完整：`{"ok":true,"rows":[{"id":"20990009018","granted":true,"at":1793687809,"revoked":false,"devCount":0,"devices":[],"last":{"at":1793759298,"fp":"c774af9702f40c61c9352587f5d6cbab","ver":"1.1.11","tag":"OPPO PMK110"}}],"maxDev":3,"truncated":false,"total":1}`。接口、口令、名单全正常 —— 问题一定在前端。
+返回完整：`{"ok":true,"rows":[{"id":"2099000112","granted":true,"at":1793687809,"revoked":false,"devCount":0,"devices":[],"last":{"at":1793759298,"fp":"c774af9702f40c61c9352587f5d6cbab","ver":"1.1.11","tag":"OPPO PMK110"}}],"maxDev":3,"truncated":false,"total":1}`。接口、口令、名单全正常 —— 问题一定在前端。
 
 **根因：排版，不是逻辑**
 
@@ -3705,7 +3705,7 @@ card.style.display = 'block';
 
 ### v1.1.13（2026-11-04）—— 课表一片空白：三个静默失败叠在一起
 
-起因：用户报「20990009018 这个学号的同学不管怎么样，就是没有课程表，重新登陆，清数据，重新安装都试了」。截图是第 10 周整张网格全空、周三列淡蓝、**一个字的说明都没有**。管理后台核实过：该学号在名单里、`revoked: false`、已激活，不是授权问题。
+起因：用户报「2099000112 这个学号的同学不管怎么样，就是没有课程表，重新登陆，清数据，重新安装都试了」。截图是第 10 周整张网格全空、周三列淡蓝、**一个字的说明都没有**。管理后台核实过：该学号在名单里、`revoked: false`、已激活，不是授权问题。
 
 这一版查出的三层原因，**每一层单独都足以让人看到一张白纸**，而且全都不报错。
 
@@ -3760,7 +3760,7 @@ const cRe = /<div(?=[^>]*padding-bottom:\s*5px)(?=[^>]*clear:\s*both)[^>]*>\s*<f
 **待真机验证**
 
 1. 有课的学号进课表页：状态条应当**完全不出现**（`n>0` 分支隐藏），网格正常。
-2. 20990009018：状态条应给出四态之一的具体文案，而不是白纸。点「复制课表诊断」把内容发回，才能判定是抓取问题还是解析问题。
+2. 2099000112：状态条应给出四态之一的具体文案，而不是白纸。点「复制课表诊断」把内容发回，才能判定是抓取问题还是解析问题。
 3. 若诊断显示「页面字节」很小（< 2000）或「抓取层错误」有值 → 是抓取/登录问题；若「解析出格子」为 0 → 页面结构变了；若格子有但「周次没读到」> 0 → `parseWeeks` 还要放宽。
 
 ### v1.1.12（2026-11-04）—— 管理员口令存不进去：一个字符串被当成函数调
@@ -4441,7 +4441,7 @@ v1.1.2 只修了「读到占位符「账号」被当成学号」这一半。刘�
 
 ### v1.1.2（2026-11-03）—— 修「学号对不上，先别同步」把课表永久锁死
 
-用户报障：截图里弹层写着「你现在登录教务用的账号是：**账号**」「软件里登记的学号是：20990009018」，课表网格整张空白。聊天记录（刘雨鹭）的复现路径：「第一版本填的我自己的学号 → 第二版重装后第一次填了朋友的学号 → 退出登录 → 登录自己的学号 → 就变这样」，「退出重新登录完还是这种」。
+用户报障：截图里弹层写着「你现在登录教务用的账号是：**账号**」「软件里登记的学号是：2099000112」，课表网格整张空白。聊天记录（刘雨鹭）的复现路径：「第一版本填的我自己的学号 → 第二版重装后第一次填了朋友的学号 → 退出登录 → 登录自己的学号 → 就变这样」，「退出重新登录完还是这种」。
 
 - 当前 APK：`apk/xxmu-helper-v1.1.2.apk`，versionCode=**112**，488818 字节，SHA-256=`2E01793F0729BBF93414FA992EAC8777E478559D0F6CDABB2D1FD098F725C660`。签名证书与 v1.1.1 一致（`0e684845…`），可覆盖安装；桌面副本已交付 `河医大助手-v1.1.2.apk`。
 
@@ -4468,7 +4468,7 @@ v1.1.2 只修了「读到占位符「账号」被当成学号」这一半。刘�
   - 手动点同步：第一次弹说明并置 `kbMismatchAck=true`，**再点一次就放行**（`kbMismatchAck=false` 后继续往下走抓取）。理由：一个只提示不放行的关卡，一旦判断错就等于把软件锁死；而「教务登录名不是学号」的学校是真实存在的情况，不能让这类用户永远同步不了。
 
 **验证**：
-- 离线 DOM 测试装置（新增，可复跑）：`tools/test_grab.cmd` → javac `tools/TestGrab.java`（反射调 `buildGrabJs`，用 `OutputStreamWriter(..., "UTF-8")` 写 `build_test/grab.js`）→ `node tools/test_grab.js`（vm + 极简 `document.querySelector` 垫片执行生成出来的 JS）。6 个页面态全 OK：未点过输入框 → `""`；已填学号 → `20990009018`；只有装饰框有值 → `""`；值等于 placeholder 属性 → `""`；只有 `#username1` 且真填了 → 兜底拿到；三框都不存在 → `""` 不误报。`looksLikeAccount` 8 条断言全 OK（`账号`→false、`20990009018`→true、`USERNAME`→false、`abc12345`→false …）。
+- 离线 DOM 测试装置（新增，可复跑）：`tools/test_grab.cmd` → javac `tools/TestGrab.java`（反射调 `buildGrabJs`，用 `OutputStreamWriter(..., "UTF-8")` 写 `build_test/grab.js`）→ `node tools/test_grab.js`（vm + 极简 `document.querySelector` 垫片执行生成出来的 JS）。6 个页面态全 OK：未点过输入框 → `""`；已填学号 → `2099000112`；只有装饰框有值 → `""`；值等于 placeholder 属性 → `""`；只有 `#username1` 且真填了 → 兜底拿到；三框都不存在 → `""` 不误报。`looksLikeAccount` 8 条断言全 OK（`账号`→false、`2099000112`→true、`USERNAME`→false、`abc12345`→false …）。
 - 13 个 JS 文件语法全过（`node tools/check_web.js`）。
 - APK 四件套全过（`python tools/verify_apk.py`）：assets 15 文件逐字节一致（app.js 145728 / license.js 13881 / index.html 37434 …）；dex 含 `PLACEHOLDER_WORDS`/`isPlaceholderLike`/`placeholderJsArray`，license.js 含 `looksLikeAccount`/`PLACEHOLDER_WORDS`，app.js 含 `kbMismatchAck`/`kbMismatchToastShown`；badging **112/1.1.2**；签名证书 `0e684845…` 与 v1.1.1 一致。
 - 三处版本号已同步：`AndroidManifest.xml:4-5`（112/1.1.2）、`web/about.js:14`（`APP_VERSION = '1.1.2'`）、`web/index.html:626`（`v1.1.2`）。
@@ -4534,7 +4534,7 @@ v1.1.2 只修了「读到占位符「账号」被当成学号」这一半。刘�
   - 客户端实现：`WATER.endWater` → `WATER.waitDone`（默认 120 次×1s）→ 金额为 0 就提示「没产生费用」→ `WATER.createOrder`（15 次）→ 生成「去付款」按钮走 `Host.openWebFor(url,'付款',false)`。`app.js` 的 `endWaterAndSettle()` 用 `settling` 标志防重复触发（原来没有，连点会覆盖回调）。
   - 开阀成功后不再只有「知道了」：现在给「结束并结算」+「先接着，等会儿再说」两个出口，并说明不点也行（机器到量会自己停，但那样要去胖乖账单里付款）。
 - 验证：worker.js 用 Edge 动态 `import()` 做 ES module 语法检查（本机没 node，`node --check` 不可用；数括号会被正则字面量误判）；APK 22 项检查全过（assets 与 web 逐字节一致、dex 含 `buildGrabJs`/`grabAccount`/`EXTRA_ACCOUNT`/`notifyLoginAccount`、aapt2 badging 110/1.1.0、apksigner 证书不变、管理员学号 0 命中）；端到端 `GET /v1/apk` 下载 484722 字节 SHA-256 一致、包内 `assets/license.js` 含 `noteKbAccount`、`about.js` 是 `1.1.0`、`water.js` 含 `goods/endWater`。
-- **实测取消激活码生效**：`POST /v1/activate {id:'20990009020', code:'', ...}` → `ok:true` 并签发票据（探测设备已用 `revoke-device` 清理）。
+- **实测取消激活码生效**：`POST /v1/activate {id:'2099000106', code:'', ...}` → `ok:true` 并签发票据（探测设备已用 `revoke-device` 清理）。
 - 线上配置已推：latest `1.1.0`/code `110`/size `484722`/sha256 `E2608941…1C14`/url `https://xxmu-auth.pages.dev/v1/apk`；min 归零；`enforceVer=false`；`updPolicy=nag`；公告未动。Worker 已部署（etag `e5bda231…`，modified `2026-11-03T13:27:21Z`）。
 - **仍待真机验证**：①青果登录页读学号是否真能拿到（DOM 抓手指的是 `#username`，但真机上 `onPageFinished` 的时序要实测）；②学号不一致时拦课表同步的提示是否清楚；③`goods/endWater` 与 `goods/shower/sync` 在真机 SN 上的真实返回。
 - **打开强制淘汰的顺序不可颠倒**：先让真机把 v1.1.0 装好跑通，再把 `min` 抬到 `1.1.0`/`110` 并勾 `enforceVer`。
@@ -4800,7 +4800,7 @@ python tools/deploy_worker.py
 
 - 注意 `requireGrant` 在 `/v1/config` 响应里**不出现** —— `handleConfig` 只透出部分字段；`handleSetCfg` 是「传了才改」，所以它一直是代码里的 `DEFAULT_CFG.requireGrant = false`。想临时恢复白名单模式，`POST /v1/admin/config {requireGrant:true}` 即可，不用改客户端。
 - 部署前线上处于**危险状态**：`min.version` 已是 `0.9.14` 而 `latest.code` 还是 `33`，且 `enforceVer=true` → 0.9.14 以下的客户端全被拦。已把 `min` 归零、`enforceVer` 关闭。**开启顺序不可颠倒**：先让用户在真机把 v1.1.1 跑通，再把 `min` 抬到 `1.1.1`/`111` 并勾 `enforceVer`。
-- 已实测：`ver=0.9.0 / 0.9.12 / 0.9.13` 三个版本调 `/v1/activate` 均返回 `ok:true`；管理员学号带 `akey` 激活返回 `role:admin`；`/v1/check` 与 `/v1/config` 响应字节全 ASCII。v1.1.0 起空 `code` 也能开（`20990009020` 实测 `ok:true`）。
+- 已实测：`ver=0.9.0 / 0.9.12 / 0.9.13` 三个版本调 `/v1/activate` 均返回 `ok:true`；管理员学号带 `akey` 激活返回 `role:admin`；`/v1/check` 与 `/v1/config` 响应字节全 ASCII。v1.1.0 起空 `code` 也能开（`2099000106` 实测 `ok:true`）。
 
 ### v0.9.13（2026-11-03）
 

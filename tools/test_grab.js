@@ -37,11 +37,11 @@ const cases = [
   {
     name: '用户已经填了学号：#username 有真值（正确路径）',
     dom: {
-      'input#username': el('20990009018'),
-      'input[name=username]': el('20990009018'),
+      'input#username': el('2099000112'),
+      'input[name=username]': el('2099000112'),
       'input#username1': el('账号'),
     },
-    want: '20990009018',
+    want: '2099000112',
   },
   {
     name: '只有装饰框有值（v1.1.1 的血案）→ 必须当没读到',
@@ -66,9 +66,9 @@ const cases = [
     dom: {
       'input#username': null,
       'input[name=username]': null,
-      'input#username1': el('20990009018'),
+      'input#username1': el('2099000112'),
     },
-    want: '20990009018',
+    want: '2099000112',
   },
   {
     name: '三个框都不存在（学校改版）→ 空串，不误报',
@@ -100,9 +100,9 @@ function looksLikeAccount(v) {
 
 const licCases = [
   ['账号', false],
-  ['20990009018', true],
+  ['2099000112', true],
   ['', false],
-  ['  20990009018  ', true],
+  ['  2099000112  ', true],
   ['13800138000', true],
   ['abc12345', false],
   ['USERNAME', false],

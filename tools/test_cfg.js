@@ -196,11 +196,11 @@ const accepted = r => !!(r.json && r.json.ok === true);
   const w5 = await loadWorker();
   {
     /* 造一条「有回复」的留言，让它进公开墙（replied 才列出）。 */
-    const fbIdx = JSON.stringify([{ k: 'k1', at: 1, id: '20990009024', kind: 'fb', read: 1, hasReply: true }]);
+    const fbIdx = JSON.stringify([{ k: 'k1', at: 1, id: '2099000121', kind: 'fb', read: 1, hasReply: true }]);
     const kv = fakeKV({
       'fb:idx': fbIdx,
       'fb:k1': JSON.stringify({
-        id: '20990009024', kind: 'fb', text: '问个事', contact: '',
+        id: '2099000121', kind: 'fb', text: '问个事', contact: '',
         at: 1, reply: '已答复', replyAt: 2,
       }),
     });

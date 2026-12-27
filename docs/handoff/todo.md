@@ -16,7 +16,7 @@
 
 ## 一、等用户的
 
-- [ ] **备份签名密钥** `android/xxmu.jks`（pass `<REDACTED>`）到网盘/邮箱。
+- [ ] **备份签名密钥** `android/xxmu.jks`（pass `XXMU_KS_PASS`）到网盘/邮箱。
       丢了既不能覆盖升级，也无法证明后续版本是自己发的。（`--no-publish` 不管这事，
       但发版前必须确认备份还在。）
 - [x] **XXMU 有没有登录后的空闲教室查询入口**。

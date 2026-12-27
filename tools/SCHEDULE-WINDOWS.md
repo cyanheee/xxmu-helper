@@ -7,7 +7,7 @@
 1. 建凭据文件 `xxmu-app\.xxmu.env`（**不要提交仓库**，加进 .gitignore）：
 
 ```
-XXMU_USER=20990009019
+XXMU_USER=20990000001
 XXMU_PWD=你的密码
 XXMU_COOKIE_DB=D:\dsh\DSH Desktop\xxmu-app\data\cx_cookies.db
 XXMU_PUSH=0

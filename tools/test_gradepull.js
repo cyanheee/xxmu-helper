@@ -29,7 +29,7 @@ function eq(a, b, label) {
 const HTML_A = `
 <html><body>
 <table class="Nsb_r_list">
- <tr><td>学号</td><td>20990009019</td><td>姓名</td><td>张三</td></tr>
+ <tr><td>学号</td><td>20990000001</td><td>姓名</td><td>张三</td></tr>
  <tr><th>课程名称</th><th>学分</th><th>成绩</th><th>绩点</th><th>学期</th><th>任课教师</th></tr>
  <tr><td>系统解剖学</td><td>5</td><td>87</td><td>3.7</td><td>2026-2027-1</td><td>李四</td></tr>
  <tr><td>生理学</td><td>4</td><td>78</td><td>2.8</td><td>2026-2027-1</td><td>王五</td></tr>

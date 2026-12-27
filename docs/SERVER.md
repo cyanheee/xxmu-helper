@@ -174,11 +174,11 @@ curl https://xxmu-auth.<子域>.workers.dev/v1/config
 
 curl -X POST https://xxmu-auth.<子域>.workers.dev/v1/admin/grant \
   -H "x-admin-key: 你的ADMIN_KEY" -H "content-type: application/json" \
-  -d '{"ids":["20990009019"]}'
-# 期望：{"ok":true,"count":1,"rows":[{"id":"20990009019","code":"24DN-JFSG-7NKV-RNBT"}]}
+  -d '{"ids":["20990000001"]}'
+# 期望：{"ok":true,"count":1,"rows":[{"id":"20990000001","code":"24DN-JFSG-7NKV-RNBT"}]}
 ```
 
-`20990009019` 的码必须正好是 `24DN-JFSG-7NKV-RNBT`——**对不上说明 SECRET 抄错了**，
+`20990000001` 的码必须正好是 `24DN-JFSG-7NKV-RNBT`——**对不上说明 SECRET 抄错了**，
 这时所有老码都会失效，别急着发版。
 
 ---

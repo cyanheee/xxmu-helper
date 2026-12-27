@@ -18,7 +18,7 @@ PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin
 XXMU_ROOT=/home/you/xxmu-app
 
 # ---- 凭据（建议放到单独的 env 文件，权限 600，别提交仓库）----
-# XXMU_USER=20990009019
+# XXMU_USER=20990000001
 # XXMU_PWD=你的密码
 # XXMU_COOKIE_DB=/home/you/xxmu-app/data/cx_cookies.db
 # XXMU_PUSH=0

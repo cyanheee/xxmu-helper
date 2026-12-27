@@ -69,7 +69,7 @@ function run(hostImpl) {
   return sandbox.__api;
 }
 
-const GOOD_SCHEDULE = JSON.stringify({ user: '20990009024', courses: [{ name: '人体解剖学', day: 1, weeks: [1, 2], periods: [1, 2] }] });
+const GOOD_SCHEDULE = JSON.stringify({ user: '2099000121', courses: [{ name: '人体解剖学', day: 1, weeks: [1, 2], periods: [1, 2] }] });
 const GOOD_HOMEWORK = JSON.stringify({ works: [{ name: '作业一', status: '待做' }] });
 
 console.log('\n[1] 正常数据：外部优先，能读出来');
@@ -81,7 +81,7 @@ console.log('\n[1] 正常数据：外部优先，能读出来');
     cachedHomework: () => GOOD_HOMEWORK,
   });
   const s = api.readExternal();
-  ok(s && s.user === '20990009024', '外部课表读到了');
+  ok(s && s.user === '2099000121', '外部课表读到了');
   ok(s && s._source === 'external', '外部读出来的数据带 _source=external');
   ok(api.READ_ERR.schedule === '', '成功时不留错误');
   ok(api.readExternalHomework()._source === 'external', '外部作业读到了');
@@ -146,7 +146,7 @@ console.log('\n[4] 内容坏了（有字节但 JSON 解析不了）：同样要�
 console.log('\n[5] 结构对但内容不完整：要说出来');
 {
   const api = run({
-    externalSchedule: () => JSON.stringify({ user: '20990009024', synced_at: 1, term: '2026-2027-1' }),   /* 结构对但没有 courses */
+    externalSchedule: () => JSON.stringify({ user: '2099000121', synced_at: 1, term: '2026-2027-1' }),   /* 结构对但没有 courses */
     cachedSchedule: () => '', externalHomework: () => '', cachedHomework: () => '',
   });
   ok(api.readExternal() === null, '没有 courses 数组 → null');

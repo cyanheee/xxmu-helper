@@ -66,7 +66,7 @@ if (osSrc) {
   vm.createContext(sb);
   vm.runInContext(osSrc + ';this.f = oddShape;', sb);
   const cases = [
-    ['20990009019', false], ['202611', true], ['120261200112', true],
+    ['20990000001', false], ['202611', true], ['120261200112', true],
     ['2026250033', true], ['', true], [null, true], ['abcdefghijk', true],
     ['19991440105', true], ['2026144010', true],
   ];
@@ -81,7 +81,7 @@ const goodM = /const GOOD = (\/\^20\\d\{2\}\\d\{7\}\$\/);/.exec(auth);
 ok(!!goodM, 'GOOD 正则存在');
 if (goodM) {
   const GOOD = new Function('return ' + goodM[1])();
-  const cases = [['20990009019', true], ['202611', false], ['120261200112', false], ['2026250033', false], ['', false]];
+  const cases = [['20990000001', true], ['202611', false], ['120261200112', false], ['2026250033', false], ['', false]];
   let gBad = 0;
   cases.forEach(c => { if (GOOD.test(c[0]) !== c[1]) gBad++; });
   ok(gBad === 0, 'GOOD 只认 11 位 20 开头的正常号', gBad);

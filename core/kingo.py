@@ -172,6 +172,6 @@ if __name__ == "__main__":
     if not ck:
         print("没有 session，请先登录")
         sys.exit(1)
-    html = fetch_schedule(ck, "20990009019")
+    html = fetch_schedule(ck, "20990000001")
     print("len", len(html))
     print(html[:200])

@@ -6,8 +6,8 @@
 App 内用同样的算法和密钥本地校验，不联网。
 
 用法：
-    python tools/gen_license.py 20990009019            # 生成单个
-    python tools/gen_license.py 20990009019 20990009020  # 批量
+    python tools/gen_license.py 20990000001            # 生成单个
+    python tools/gen_license.py 20990000001 2099000106  # 批量
     python tools/gen_license.py --file ids.txt          # 从文件读（每行一个学号）
     python tools/gen_license.py --file ids.txt -o licenses.csv
 
@@ -82,7 +82,7 @@ def main():
 
     if a.selftest:
         # 与 web/license.js 的 JS 实现交叉验证过的向量
-        vectors = [("20990009019", "24DN-JFSG-7NKV-RNBT"),
+        vectors = [("20990000001", "24DN-JFSG-7NKV-RNBT"),
                    ("123456789", "0MZP-84D9-WEKE-S1JC")]
         ok = True
         for sid, expect in vectors:

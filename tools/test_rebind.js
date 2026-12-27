@@ -121,9 +121,9 @@ function reset(idx, cfg) {
   /* ---------- handleRebindAll 真跑：备份 / 清标记 / 公告 / audit ---------- */
   console.log('handleRebindAll 真跑（一次发起：备份 + 清 kb/kbAt + 发公告 + 边缘失效）:');
   const ORIG = [
-    { id: '20990009030', at: 100, note: '张', kb: '20990009019', kbAt: 200 }, // v1.1.64 双号
+    { id: '2099000109', at: 100, note: '张', kb: '20990000001', kbAt: 200 }, // v1.1.64 双号
     { id: '12345', at: 110, note: '李' },                                     // pending
-    { id: '20990009000', at: 120, kb: 1 },                                    // v1.1.63 遗留 kb:1
+    { id: '2099000110', at: 120, kb: 1 },                                    // v1.1.63 遗留 kb:1
   ];
   reset(ORIG.map(x => Object.assign({}, x)),
     { notice: '旧公告', noticeAt: 50, noticeTitle: '旧标题', qq: '1097668324' });
@@ -135,13 +135,13 @@ function reset(idx, cfg) {
   let bp = null;
   try { bp = JSON.parse(KV.get('rebind:backup')); } catch (e) { bp = null; }
   ok(!!bp && Array.isArray(bp.idx) && bp.idx.length === 3, '备份含完整 3 行 idx');
-  ok(!!bp && bp.idx[0].kb === '20990009019' && bp.idx[2].kb === 1,
+  ok(!!bp && bp.idx[0].kb === '20990000001' && bp.idx[2].kb === 1,
     '备份是「清空前」的原始 idx（含 kb 真号 / kb:1 遗留）');
   ok(!!bp && bp.notice === '旧公告' && bp.noticeTitle === '旧标题' && bp.noticeAt === 50,
     '备份同时存旧公告三字段，撤销能还原');
   ok(IDX.length === 3 && IDX.every(e => !('kb' in e) && !('kbAt' in e)),
     'idx 每行 kb / kbAt 都删掉，整批回「待补录」');
-  ok(IDX[0].id === '20990009030' && IDX[0].at === 100 && IDX[0].note === '张',
+  ok(IDX[0].id === '2099000109' && IDX[0].at === 100 && IDX[0].note === '张',
     'id / at / note 原样保留（不是重建一份空名单）');
   ok(CFG.rebindAt === T, 'cfg.rebindAt 写入时间戳');
   ok(/重新登录一次教务网/.test(CFG.notice || '') && CFG.noticeTitle === '学号重新确认' && CFG.noticeAt === T,
@@ -160,7 +160,7 @@ function reset(idx, cfg) {
   ok(!!r2 && r2.ok === false && /已经发起过/.test(r2.msg || ''),
     '第二次发起被拒（提示先撤销）', r2 && r2.msg);
   const bp2 = JSON.parse(KV.get('rebind:backup'));
-  ok(bp2.idx[0].kb === '20990009019',
+  ok(bp2.idx[0].kb === '20990000001',
     '护栏生效：第一份备份没被「已清空的 idx」覆盖');
   ok(IDX.length === 3 && IDX.every(e => !('kb' in e)), '重入没做二次写入');
 
@@ -168,7 +168,7 @@ function reset(idx, cfg) {
   console.log('handleRebindUndo 真跑（还原 idx + 删 rebindAt + 还原公告 + 删备份）:');
   const ru = await A.handleRebindUndo({}, env);
   ok(!!ru && ru.ok === true && ru.rows === 3, '撤销成功 ok:true rows=3', ru && ru.rows);
-  ok(IDX[0].kb === '20990009019' && IDX[0].kbAt === 200 && IDX[2].kb === 1,
+  ok(IDX[0].kb === '20990000001' && IDX[0].kbAt === 200 && IDX[2].kb === 1,
     'idx 还原出 kb 真号 / kbAt / kb:1（名单回到已确认）');
   ok(!('rebindAt' in CFG), 'cfg.rebindAt 被删除 → 老票据重新有效');
   ok(CFG.notice === '旧公告' && CFG.noticeTitle === '旧标题' && CFG.noticeAt === 50,

@@ -51,8 +51,8 @@ function makeLicense(prefs) {
   return { L: ctx.__out, store };
 }
 
-const ID = '20990009018';
-const FRIEND = '20990009001';
+const ID = '2099000112';
+const FRIEND = '2099000129';
 
 /* ---------- 1. 脏值（占位符）当成「没读到」 ---------- */
 console.log('\n[1] 历史脏值必须被当「没读到」，且顺手清掉');

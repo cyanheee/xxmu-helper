@@ -82,8 +82,8 @@ const A = sandbox.A;
 (async () => {
   console.log('isKbId 真跑（11 位 20 开头才算在册形状）:');
   const kbCases = [
-    ['20990009019', true], ['20990009030', true], ['20990009000', true],
-    ['20990009004', true], ['202611', false], ['120261200112', false],
+    ['20990000001', true], ['2099000109', true], ['2099000110', true],
+    ['2099000128', true], ['202611', false], ['120261200112', false],
     ['2026250033', false], ['abcdefghijk', false], ['', false],
     [null, false], ['2026144010', false], ['19991440105', false],
   ];
@@ -92,54 +92,54 @@ const A = sandbox.A;
   ok(kbBad === 0, kbCases.length + ' 个学号样例全对', kbBad);
 
   console.log('kbRealOf 真跑（归一两种历史写法→一个真号字符串）:');
-  ok(A.kbRealOf({ id: '20990009030', kb: '20990009019' }) === '20990009019',
+  ok(A.kbRealOf({ id: '2099000109', kb: '20990000001' }) === '20990000001',
     'kb 是真号字符串 → 返回它');
-  ok(A.kbRealOf({ id: '20990009019', kb: 1 }) === '20990009019',
+  ok(A.kbRealOf({ id: '20990000001', kb: 1 }) === '20990000001',
     '遗留：kb===1 且 id 是真号 → 返回 id');
-  ok(A.kbRealOf({ id: '20990009000' }) === '', '无 kb → 空串');
-  ok(A.kbRealOf({ id: '20990009000', kb: 'junk' }) === '',
+  ok(A.kbRealOf({ id: '2099000110' }) === '', '无 kb → 空串');
+  ok(A.kbRealOf({ id: '2099000110', kb: 'junk' }) === '',
     'kb 是脏字符串且非法 → 空串');
   ok(A.kbRealOf(null) === '' && A.kbRealOf(undefined) === '', 'null / undefined 不炸');
 
   console.log('kbClassOf 真跑（旧判据兼容保留）:');
-  const seen1 = { '20990009019': 1 };
-  ok(A.kbClassOf({ id: '20990009030', kb: '20990009019' }, seen1).state === 'confirmed',
+  const seen1 = { '20990000001': 1 };
+  ok(A.kbClassOf({ id: '2099000109', kb: '20990000001' }, seen1).state === 'confirmed',
     '真号唯一 → confirmed');
-  ok(A.kbClassOf({ id: '20990009000' }, seen1).state === 'pending',
+  ok(A.kbClassOf({ id: '2099000110' }, seen1).state === 'pending',
     '没补报真号 → pending');
   ok(A.kbClassOf({ id: '120261200112', kb: 'junk' }, seen1).state === 'conflict',
     'kb 脏字符串 → conflict');
   ok(A.kbClassOf({ id: '120261200112', kb: 1 }, seen1).state === 'conflict',
     'kb===1 但 id 非真号 → conflict');
-  ok(A.kbClassOf({ id: '20990009030', kb: '20990009019' }, { '20990009019': 2 }).state === 'conflict',
+  ok(A.kbClassOf({ id: '2099000109', kb: '20990000001' }, { '20990000001': 2 }).state === 'conflict',
     '真号撞车（seen>1）→ conflict');
 
   console.log('bindKbRow 真跑（v2.16.0：以教务真号为主键）:');
   // 场景 1：旧版「手填主键 + kb 真号」存量行 → 兼容升级成真号主键（抹掉手填主键）
   IDX = [
-    { id: '20990009030', at: 1, note: '', kb: '20990009019' },  // 旧版写过 kb 的存量行
-    { id: '20990009000', at: 2, note: '' },                      // 从未补报的手填行
+    { id: '2099000109', at: 1, note: '', kb: '20990000001' },  // 旧版写过 kb 的存量行
+    { id: '2099000110', at: 2, note: '' },                      // 从未补报的手填行
   ];
   REV.clear();
-  const r1 = await A.bindKbRow(env, '20990009030', '20990009019');
-  const s1 = IDX.find(e => e.id === '20990009019');
-  ok(!!s1 && s1.kb === '20990009019' && s1.kbAt != null,
+  const r1 = await A.bindKbRow(env, '2099000109', '20990000001');
+  const s1 = IDX.find(e => e.id === '20990000001');
+  ok(!!s1 && s1.kb === '20990000001' && s1.kbAt != null,
     '旧存量行主键原地升级成真号 + kb 真号 + kbAt');
   ok(r1.bound === true && r1.changed === true, '升级返回 bound=true / changed=true');
-  ok(!IDX.some(e => e.id === '20990009030'), '手填号不再作为主键留在名单');
-  ok(IDX.find(e => e.id === '20990009000').kb === undefined,
+  ok(!IDX.some(e => e.id === '2099000109'), '手填号不再作为主键留在名单');
+  ok(IDX.find(e => e.id === '2099000110').kb === undefined,
     '另一条未补报的手填行保持不动（由 handleList 挡住）');
 
   // 场景 2：gateId===real 幂等（已是真号主键的行）
-  IDX = [{ id: '20990009019', at: 5, note: '', kb: '20990009019', kbAt: 100 }];
-  const r2 = await A.bindKbRow(env, '20990009019', '20990009019');
+  IDX = [{ id: '20990000001', at: 5, note: '', kb: '20990000001', kbAt: 100 }];
+  const r2 = await A.bindKbRow(env, '20990000001', '20990000001');
   ok(IDX.length === 1 && r2.bound === true && r2.changed === false,
     'gateId===real 已绑定 → 幂等（changed=false）');
 
   // 场景 3：v1.1.63 遗留 kb===1 真号行 → 升级成字符串 + kbAt
-  IDX = [{ id: '20990009019', at: 5, note: '', kb: 1 }];
-  const r3 = await A.bindKbRow(env, 'whatever', '20990009019');
-  ok(IDX.length === 1 && IDX[0].kb === '20990009019' && IDX[0].kbAt != null,
+  IDX = [{ id: '20990000001', at: 5, note: '', kb: 1 }];
+  const r3 = await A.bindKbRow(env, 'whatever', '20990000001');
+  ok(IDX.length === 1 && IDX[0].kb === '20990000001' && IDX[0].kbAt != null,
     'gateId 找不到时回退命中遗留真号行，幂等升级不新增行');
   ok(r3.bound === true && r3.changed === true, '升级返回 bound=true / changed=true');
 
@@ -151,24 +151,24 @@ const A = sandbox.A;
 
   console.log('handleList 真跑（只回传真号 / 去重 / 停用 / 计数归零）:');
   IDX = [
-    { id: '20990009019', at: 100, note: '', kb: '20990009019', kbAt: 100 }, // 真号已确认
-    { id: '20990009004', at: 80, note: '', kb: 1 },                          // 遗留真号（停用）
-    { id: '20990009000', at: 90, note: '' },                                 // 手填，无真号 → 挡
+    { id: '20990000001', at: 100, note: '', kb: '20990000001', kbAt: 100 }, // 真号已确认
+    { id: '2099000128', at: 80, note: '', kb: 1 },                          // 遗留真号（停用）
+    { id: '2099000110', at: 90, note: '' },                                 // 手填，无真号 → 挡
     { id: '120261200112', at: 70, note: '', kb: 'junk' },                    // 脏号 → 挡
     { id: '202211', at: 60, note: '' },                                      // 手填无效号 → 挡
   ];
-  REV.add('rev:20990009004');
+  REV.add('rev:2099000128');
   const res = await A.handleList(env);
   ok(res.ok === true && res.count === 2, '主列表只回 2 个真号（count=2）');
-  ok(res.rows.every(r => r.id === '20990009019' || r.id === '20990009004'),
+  ok(res.rows.every(r => r.id === '20990000001' || r.id === '2099000128'),
     '手填 / 脏号（含 202211）都不出现在 rows 里');
-  ok(res.rows.find(r => r.id === '20990009019').kb === '20990009019',
+  ok(res.rows.find(r => r.id === '20990000001').kb === '20990000001',
     '每行 kb 就是真号（名单只有一列真号）');
   ok(res.hidden === 3, 'hidden=3（3 个存量被挡手填 / 脏号行数）');
-  ok(res.rows.find(r => r.id === '20990009004').revoked === true,
+  ok(res.rows.find(r => r.id === '2099000128').revoked === true,
     '停用状态跟着真号行一起回');
   ok(res.revokedCount === 1, 'revokedCount 只数主列表里被停用的');
-  ok(res.rows[0].id === '20990009019' && res.rows[1].id === '20990009004',
+  ok(res.rows[0].id === '20990000001' && res.rows[1].id === '2099000128',
     '主列表按 at 降序（新收录在前）');
   ok(res.confirmedCount === 2 && res.pendingCount === 0 && res.conflictCount === 0,
     '待补录 / 冲突计数归零');
@@ -178,8 +178,8 @@ const A = sandbox.A;
 
   console.log('handleList 真跑（同一真号撞车 → 合成一条，at 取最早）:');
   IDX = [
-    { id: '20990009019', at: 100, note: 'A', kb: '20990009019', kbAt: 100 },
-    { id: '20990009019', at: 90, note: 'B', kb: '20990009019', kbAt: 90 },
+    { id: '20990000001', at: 100, note: 'A', kb: '20990000001', kbAt: 100 },
+    { id: '20990000001', at: 90, note: 'B', kb: '20990000001', kbAt: 90 },
   ];
   const clash = await A.handleList(env);
   ok(clash.count === 1 && clash.rows.length === 1,

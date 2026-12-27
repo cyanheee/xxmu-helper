@@ -1,6 +1,6 @@
 /* 课表解析器离线断言（v1.1.13）
  *
- * 起因：用户报「20990009018 这个学号的同学不管怎么样，就是没有课程表，
+ * 起因：用户报「2099000112 这个学号的同学不管怎么样，就是没有课程表，
  * 重新登陆，清数据，重新安装都试了」。查下来解析层有两个会「静默丢课」的洞：
  *
  *   1. 单元格 id 正则 `id=['"]k(\d)(\d)['"]` 只认两位节次（1-9）。
@@ -174,10 +174,10 @@ console.log('\n[6] buildSchedule 端到端 + 诊断留样');
     + cell(3, 10, [['晚上课', '李四', '1-16[10]', 'B202']])
     + '</tr></table>' + '</html>';
   SY.diagReset();
-  const sch = SY.buildSchedule(html, '20990009018', { xn: '2026', xq: '0', label: '2026-2027-1' });
+  const sch = SY.buildSchedule(html, '2099000112', { xn: '2026', xq: '0', label: '2026-2027-1' });
   eq(sch.count, 2, 'count=2');
   eq(sch.showable, 2, 'showable=2');
-  eq(sch.user, '20990009018', 'user 透传');
+  eq(sch.user, '2099000112', 'user 透传');
   eq(sch.term, '2026-2027-1', 'term 透传');
   const d = SY.diag();
   eq(d.cells, 2, '诊断：格子数');

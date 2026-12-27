@@ -1862,8 +1862,8 @@ body{margin:0;font-family:"Consolas","Courier New",monospace;font-size:8pt;line-
 <p class="ln">App 内用同样的算法和密钥本地校验，不联网。</p>
 <p class="ln">&nbsp;</p>
 <p class="ln">用法：</p>
-<p class="ln">    python tools/gen_license.py 20990009019            # 生成单个</p>
-<p class="ln">    python tools/gen_license.py 20990009019 20990009020  # 批量</p>
+<p class="ln">    python tools/gen_license.py 20990000001            # 生成单个</p>
+<p class="ln">    python tools/gen_license.py 20990000001 2099000106  # 批量</p>
 <p class="ln">    python tools/gen_license.py --file ids.txt          # 从文件读（每行一个学号）</p>
 <p class="ln">    python tools/gen_license.py --file ids.txt -o licenses.csv</p>
 <p class="ln">&nbsp;</p>
@@ -1944,7 +1944,7 @@ body{margin:0;font-family:"Consolas","Courier New",monospace;font-size:8pt;line-
 <p class="ln">&nbsp;</p>
 <p class="ln">    if a.selftest:</p>
 <p class="ln">        # 与 web/license.js 的 JS 实现交叉验证过的向量</p>
-<p class="ln">        vectors = [("20990009019", "24DN-JFSG-7NKV-RNBT"),</p>
+<p class="ln">        vectors = [("20990000001", "24DN-JFSG-7NKV-RNBT"),</p>
 <p class="ln">                   ("123456789", "0MZP-84D9-WEKE-S1JC")]</p>
 <p class="ln">        ok = True</p>
 <p class="ln">        for sid, expect in vectors:</p>

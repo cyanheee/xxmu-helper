@@ -721,7 +721,7 @@
             这里只剩「不让人用」的开关。可以一次填多个，用换行、空格或逗号隔开。
           </p>
           <textarea id="admIds" class="adm-in" rows="4" spellcheck="false"
-                    placeholder="20990009006&#10;20990009020 20990009021, 20990009022"></textarea>
+                    placeholder="20XX 开头的 11 位学号"></textarea>
           <button id="admRevoke" class="btn">停用（立刻踢下线）</button>
           <button id="admUnrevoke" class="btn ghost">解封（重新启用）</button>
           <button id="admUngrant" class="btn ghost">清空设备记录</button>
@@ -781,7 +781,7 @@
           </p>
           <label class="gate-label">学号</label>
           <input id="admDevId" class="adm-in one" type="text" inputmode="numeric"
-                 placeholder="20990009006">
+                 placeholder="20XX 开头的 11 位学号">
           <button id="admDevQuery" class="btn soft">查这台学号绑了哪些设备</button>
           <div id="admDevList" class="adm-out"></div>
           <button id="admDevClear" class="btn ghost">清空这个学号的全部设备</button>
@@ -883,7 +883,7 @@
           </p>
           <div id="admAdmins" class="adm-out"><p class="hint">点下面的按钮拉一次。</p></div>
           <label class="gate-label">增加管理员（填学号，多个用空格或逗号分隔）</label>
-          <input id="admAddId" class="adm-in one" type="text" inputmode="numeric" placeholder="20990009006">
+          <input id="admAddId" class="adm-in one" type="text" inputmode="numeric" placeholder="20XX 开头的 11 位学号">
           <button id="admAddBtn" class="btn">加进管理员名单</button>
           <div id="admAdminMsg" class="gate-err"></div>
         </div>

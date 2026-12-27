@@ -109,7 +109,7 @@ $out = @(
     '  1) 把上面的服务地址填进 web/auth.js 第 19 行的 BASE',
     '  2) python tools/build_apk.py 重新出包',
     '  3) 打开 App → 我的 → 管理后台 → 粘贴 ADMIN_KEY → 保存口令并连接',
-    '  4) 用后台给 20990009019 开一次卡（自己的号），再自检码是不是 24DN-JFSG-7NKV-RNBT',
+    '  4) 用后台给 20990000001 开一次卡（自己的号），再自检码是不是 24DN-JFSG-7NKV-RNBT',
     '',
     'ADMIN_KEY 丢了就重跑：',
     '  $env:CLOUDFLARE_API_TOKEN="..."; wrangler secret put ADMIN_KEY'

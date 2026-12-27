@@ -184,7 +184,7 @@ test('2. registerLocal 先 pending 再联网激活，票据与状态一次性原
       return { ok: true, ticket: 'TK_123', exp: 1700086400 };
     },
   });
-  const r = await flow.registerLocal('20990009011', { fp: 'fp-fixed-1' });
+  const r = await flow.registerLocal('2099000113', { fp: 'fp-fixed-1' });
   assert.equal(seenStatusDuringHttp, AUTH_STATUS.PENDING);
   assert.equal(r.ok, true);
   assert.equal(flow.getStatus(), AUTH_STATUS.VERIFIED);
@@ -192,20 +192,20 @@ test('2. registerLocal 先 pending 再联网激活，票据与状态一次性原
   assert.equal(h.httpCalls[0].method, 'POST');
   assert.equal(h.httpCalls[0].url, 'https://api.example.test/v1/activate');
   const body = JSON.parse(h.httpCalls[0].body);
-  assert.equal(body.id, '20990009011');
+  assert.equal(body.id, '2099000113');
   assert.equal(body.fp, 'fp-fixed-1');
   assert.equal(body.ver, '3.0.0');
   // 原子状态键一次包含 ticket/exp/status/id
   const persisted = h.storage.read(AUTH_STORAGE_KEY).value;
   assert.equal(persisted.ticket, 'TK_123');
   assert.equal(persisted.status, 'verified');
-  assert.equal(persisted.id, '20990009011');
+  assert.equal(persisted.id, '2099000113');
   assert.equal(persisted.exp, 1700086400);
 });
 
 test('3. B8 离线首次登记进入 offline_local，提示未联网核验并保留重试计划', async () => {
   const h = makeHarness({ httpHandler: () => { throw new Error('ERR:Timeout:connect'); } });
-  const r = await h.flow.registerLocal('20990009011');
+  const r = await h.flow.registerLocal('2099000113');
   assert.equal(r.ok, false);
   assert.equal(r.offline, true);
   assert.equal(h.flow.getStatus(), AUTH_STATUS.OFFLINE_LOCAL);
@@ -226,7 +226,7 @@ test('4. B8 核心回归：离线首次登记后 recheck({force:true}) 确实发
       return { ok: true, ticket: 'TK_AFTER_NET', exp: Math.floor(h.clock.nowMs() / 1000) + 3600 };
     },
   });
-  await h.flow.registerLocal('20990009014');
+  await h.flow.registerLocal('2099000114');
   assert.equal(h.flow.getStatus(), AUTH_STATUS.OFFLINE_LOCAL);
   assert.ok(h.flow.getState().ticket === '', '离线首次登记尚无票据');
   const before = h.httpCalls.length;
@@ -241,7 +241,7 @@ test('4. B8 核心回归：离线首次登记后 recheck({force:true}) 确实发
 
 test('5. 无 ticket 处于 pending/offline_local 时普通 recheck 也发请求（未被从未核验短路）', async () => {
   const h = makeHarness({ httpHandler: () => ({ ok: true, ticket: 'TK_P', exp: 1999999999 }) });
-  await h.flow.registerLocal('20990009010'); // verified 并清了节流之外的 lastCheck
+  await h.flow.registerLocal('2099000115'); // verified 并清了节流之外的 lastCheck
   // 手动抹掉本地 ticket 模拟 pending/离线态
   const st = h.flow.getState();
   h.storage.write(AUTH_STORAGE_KEY, { ...st, status: 'offline_local', ticket: '', exp: 0, lastCheck: 0 }, { force: true });
@@ -261,7 +261,7 @@ test('6. device_limit 拒绝后 status=denied、持久化 denyReason，不谎报
       return { ok: true, ticket: 'SHOULD_NOT', exp: 1999999999 };
     },
   });
-  const r = await h.flow.registerLocal('20990009011');
+  const r = await h.flow.registerLocal('2099000113');
   assert.equal(r.ok, false);
   assert.equal(h.flow.getStatus(), AUTH_STATUS.DENIED);
   assert.equal(h.flow.getState().denyReason, 'device_limit');
@@ -278,7 +278,7 @@ test('6. device_limit 拒绝后 status=denied、持久化 denyReason，不谎报
 
 test('7. 版本过低 too_old 与 bad_ticket+too_old(enforceVer) 与 device_limit 区分记录', async () => {
   const h1 = makeHarness({ httpHandler: () => ({ ok: false, reason: 'too_old', msg: '请升级 v3' }) });
-  const r1 = await h1.flow.registerLocal('20990009011');
+  const r1 = await h1.flow.registerLocal('2099000113');
   assert.equal(r1.status, 'denied');
   assert.equal(r1.denyReason, 'too_old');
   assert.equal(r1.tooOld, true);
@@ -291,7 +291,7 @@ test('7. 版本过低 too_old 与 bad_ticket+too_old(enforceVer) 与 device_limi
       : { ok: false, reason: 'bad_ticket', too_old: true, msg: '强制淘汰旧版' },
   });
   h2.storage.write(AUTH_STORAGE_KEY, {
-    status: 'verified', id: '20990009011', fp: 'fp', ticket: 'old-tk', exp: 1999999999, lastCheck: 0,
+    status: 'verified', id: '2099000113', fp: 'fp', ticket: 'old-tk', exp: 1999999999, lastCheck: 0,
   }, { force: true });
   const flow2 = h2.makeFlow();
   const r2 = await flow2.recheck({ force: true });
@@ -307,7 +307,7 @@ test('8. revoked 停用拒绝切到 denied 并记录原因，提示联系管理�
       ? { ok: false, reason: 'revoked', msg: '该学号已被管理员停用' }
       : { ok: true, ticket: 't', exp: 1999999999 },
   });
-  await h.flow.registerLocal('20990009011');
+  await h.flow.registerLocal('2099000113');
   assert.equal(h.flow.getStatus(), AUTH_STATUS.VERIFIED);
   const r = await h.flow.recheck({ force: true });
   assert.equal(r.ok, false);
@@ -318,7 +318,7 @@ test('8. revoked 停用拒绝切到 denied 并记录原因，提示联系管理�
 
 test('9. recheck 6 小时节流：非 force 节流不发请求，force:true 绕过节流发请求', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009011'); // 成功激活，lastCheck = now
+  await h.flow.registerLocal('2099000113'); // 成功激活，lastCheck = now
   const afterReg = h.httpCalls.length;
   const r1 = await h.flow.recheck({ force: false });
   assert.equal(r1.throttled, true);
@@ -340,7 +340,7 @@ test('10. recheck 网络超时进入 offline_local 并保留重试；已 verifie
       return { ok: true, ticket: 'TK_OK', exp: Math.floor(h.clock.nowMs() / 1000) + 86400 };
     },
   });
-  await h.flow.registerLocal('20990009011');
+  await h.flow.registerLocal('2099000113');
   assert.equal(h.flow.getStatus(), AUTH_STATUS.VERIFIED);
   mode = 'timeout';
   const r1 = await h.flow.recheck({ force: true });
@@ -350,7 +350,7 @@ test('10. recheck 网络超时进入 offline_local 并保留重试；已 verifie
 
   // pending 状态超时 → offline_local
   const h2 = makeHarness({ timeoutMs: 40, httpHandler: () => new Promise(() => {}) });
-  const p = h2.flow.registerLocal('20990009012');
+  const p = h2.flow.registerLocal('2099000116');
   const r2 = await h2.flow.recheck({ force: true });
   assert.equal(r2.status, 'offline_local');
   assert.ok(h2.flow.getRetryPlan().active);
@@ -360,7 +360,7 @@ test('10. recheck 网络超时进入 offline_local 并保留重试；已 verifie
 test('11. HTTP 429 限流与 500 服务端错误不被误判为账号封禁 denied', async () => {
   for (const badRes of [{ ok: false, reason: 'rate_limit', http: 429 }, { ok: false, http: 500, msg: 'server busy' }]) {
     const h = makeHarness({ httpHandler: () => badRes });
-    const r = await h.flow.registerLocal('20990009011');
+    const r = await h.flow.registerLocal('2099000113');
     assert.equal(h.flow.getStatus(), AUTH_STATUS.OFFLINE_LOCAL);
     assert.notEqual(h.flow.getState().denyReason, 'device_limit');
     assert.equal(r.offline, true);
@@ -369,12 +369,12 @@ test('11. HTTP 429 限流与 500 服务端错误不被误判为账号封禁 deni
 
 test('12. 已有 ticket 的 recheck 请求 /v1/check 并携带票据字段', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009011');
+  await h.flow.registerLocal('2099000113');
   await h.flow.recheck({ force: true });
   const last = h.httpCalls[h.httpCalls.length - 1];
   assert.ok(last.url.endsWith('/v1/check'));
   const body = JSON.parse(last.body);
-  assert.equal(body.id, '20990009011');
+  assert.equal(body.id, '2099000113');
   assert.ok(body.ticket);
   assert.ok(body.fp && body.ver);
 });
@@ -390,15 +390,15 @@ test('13. 代次核对：reRegister 后旧 recheck 迟到回包不覆盖新账�
       return { ok: true, ticket: 'TK_NEW', exp: 1999999999 };
     },
   });
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const oldRecheck = h.flow.recheck({ force: true }); // 在途慢请求
   await new Promise(r => setTimeout(r, 10));
-  const rr = h.flow.reRegister({ newId: '20990009008' });
+  const rr = h.flow.reRegister({ newId: '2099000118' });
   assert.equal(rr.ok, true);
   releaseOld({ ok: true, ticket: 'TK_LATE_OLD', exp: 1999999999 });
   const late = await oldRecheck;
   assert.equal(late.stale, true, '迟到旧响应被标记 stale 并丢弃');
-  assert.equal(h.flow.getState().id, '20990009008');
+  assert.equal(h.flow.getState().id, '2099000118');
   assert.equal(h.flow.getStatus(), AUTH_STATUS.PENDING);
   assert.equal(h.flow.getState().ticket, '', '旧票据绝不能写到新账号上');
 });
@@ -413,15 +413,15 @@ test('14. 代次核对：连续两次 registerLocal，第一次迟到响应不�
       return { ok: true, ticket: 'TK_SECOND', exp: 1999999999 };
     },
   });
-  const p1 = h.flow.registerLocal('20990009007');
+  const p1 = h.flow.registerLocal('2099000117');
   await new Promise(r => setTimeout(r, 5));
-  const p2 = h.flow.registerLocal('20990009008');
+  const p2 = h.flow.registerLocal('2099000118');
   const r2 = await p2;
   assert.equal(r2.ok, true);
   release1({ ok: true, ticket: 'TK_FIRST_LATE', exp: 1999999999 });
   const r1 = await p1;
   assert.equal(r1.stale, true);
-  assert.equal(h.flow.getState().id, '20990009008');
+  assert.equal(h.flow.getState().id, '2099000118');
   assert.equal(h.flow.getState().ticket, 'TK_SECOND');
 });
 
@@ -434,14 +434,14 @@ test('15. A5 核心：reRegister 清票据/管理 token/教务域 Cookie 与核�
   h.storage.write('todo', [{ id: 't1', text: '我的个人待办' }]);
   h.storage.write('grades', { gpa: 3.8 });
   h.storage.write('focus', { mins: 120 });
-  h.storage.write('acct_kb', '20990009007'); // 旧核对记录
-  await h.flow.registerLocal('20990009007');
+  h.storage.write('acct_kb', '2099000117'); // 旧核对记录
+  await h.flow.registerLocal('2099000117');
   await h.flow.adminLogin({ password: 'SuperSecretAdmin!' });
   assert.equal(h.flow.isAdmin(), true);
 
   const acctEvents = [];
   h.bus.on(TOPICS.ACCOUNT_CHANGED, p => acctEvents.push(p));
-  const r = h.flow.reRegister({ newId: '20990009008' });
+  const r = h.flow.reRegister({ newId: '2099000118' });
 
   assert.equal(r.ok, true);
   assert.equal(h.bridgeCalls.signOutSession, 1, '调用原生 signOutSession');
@@ -459,27 +459,27 @@ test('15. A5 核心：reRegister 清票据/管理 token/教务域 Cookie 与核�
   assert.deepEqual(h.storage.read('focus').value, { mins: 120 });
   const review = h.flow.getPersonalDataReview();
   assert.equal(review.pendingConfirm, true);
-  assert.equal(review.previousId, '20990009007');
-  assert.equal(review.nextId, '20990009008');
+  assert.equal(review.previousId, '2099000117');
+  assert.equal(review.nextId, '2099000118');
 
-  assert.equal(h.account.get().user, '20990009008');
+  assert.equal(h.account.get().user, '2099000118');
   assert.equal(h.account.get().status, 'pending');
-  assert.ok(acctEvents.some(e => e.reason === 'reRegister' || e.user === '20990009008'));
+  assert.ok(acctEvents.some(e => e.reason === 'reRegister' || e.user === '2099000118'));
 });
 
 test('16. reRegister 非法 newId 拒绝且不清理原会话', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const r = h.flow.reRegister({ newId: 'abc' });
   assert.equal(r.ok, false);
   assert.equal(h.bridgeCalls.signOutSession, 0);
-  assert.equal(h.flow.getState().id, '20990009007');
+  assert.equal(h.flow.getState().id, '2099000117');
 });
 
 test('17. A3/C3 退出语义：signOut 只清票据保个人创作；wipeAllData 必须 confirm:true', async () => {
   const h = makeHarness();
   h.storage.write('todo', [1, 2, 3]);
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const s = h.flow.signOut();
   assert.equal(s.personalDataKept, true);
   assert.equal(h.flow.getStatus(), AUTH_STATUS.ANONYMOUS);
@@ -496,12 +496,12 @@ test('17. A3/C3 退出语义：signOut 只清票据保个人创作；wipeAllData
 
 test('18. 教务登录 cancelled：不改号、不改状态、不发 HTTP 补报', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const before = h.httpCalls.length;
   const stBefore = h.flow.getState();
   const r = h.flow.loginWithSchoolResult({ status: 'cancelled' });
   assert.equal(r.cancelled, true);
-  assert.equal(h.flow.getState().id, '20990009007');
+  assert.equal(h.flow.getState().id, '2099000117');
   assert.equal(h.flow.getState().status, stBefore.status);
   assert.equal(h.flow.getState().updatedAt, stBefore.updatedAt);
   assert.equal(h.httpCalls.length, before);
@@ -509,12 +509,12 @@ test('18. 教务登录 cancelled：不改号、不改状态、不发 HTTP 补报
 
 test('19. 教务登录 unverified：标 pending 但不改绑定学号、不发 HTTP 补报并提示手动确认', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const before = h.httpCalls.length;
   const r = h.flow.loginWithSchoolResult({ status: 'unverified' });
   assert.equal(r.unverified, true);
   assert.equal(r.status, AUTH_STATUS.PENDING);
-  assert.equal(h.flow.getState().id, '20990009007', '不改绑定学号');
+  assert.equal(h.flow.getState().id, '2099000117', '不改绑定学号');
   assert.equal(h.httpCalls.length, before, '不发补报 HTTP');
   assert.equal(r.reported, false);
   assert.equal(r.needManualSync, true);
@@ -523,10 +523,10 @@ test('19. 教务登录 unverified：标 pending 但不改绑定学号、不发 H
 
 test('20. 教务登录 confirmed：account.markStatus(verified) 并触发同步事件', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   let syncEvents = 0;
   h.bus.on('sync:request', () => { syncEvents++; });
-  const r = h.flow.loginWithSchoolResult({ status: 'confirmed', verifiedAccount: '20990009007' });
+  const r = h.flow.loginWithSchoolResult({ status: 'confirmed', verifiedAccount: '2099000117' });
   assert.equal(r.ok, true);
   assert.equal(r.triggerSync, true);
   assert.equal(h.flow.getStatus(), AUTH_STATUS.VERIFIED);
@@ -536,8 +536,8 @@ test('20. 教务登录 confirmed：account.markStatus(verified) 并触发同步�
 
 test('21. 教务登录 confirmed 但 verifiedAccount 与绑定学号不符：阻止 verified 防串号', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
-  const r = h.flow.loginWithSchoolResult({ status: 'confirmed', verifiedAccount: '20990009029' });
+  await h.flow.registerLocal('2099000117');
+  const r = h.flow.loginWithSchoolResult({ status: 'confirmed', verifiedAccount: '2099000119' });
   assert.equal(r.ok, false);
   assert.equal(r.mismatch, true);
   assert.equal(h.account.get().status, 'pending');
@@ -545,10 +545,10 @@ test('21. 教务登录 confirmed 但 verifiedAccount 与绑定学号不符：阻
 
 test('22. 旧布尔 true 仅在带 verifiedAccount 且匹配时兼容通过', async () => {
   const h = makeHarness();
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   const bare = h.flow.loginWithSchoolResult(true);
   assert.equal(bare.ok, false, '裸布尔 true 无 verifiedAccount 不盲信');
-  const ok = h.flow.loginWithSchoolResult(true, { verifiedAccount: '20990009007' });
+  const ok = h.flow.loginWithSchoolResult(true, { verifiedAccount: '2099000117' });
   assert.equal(ok.ok, true);
   assert.equal(h.flow.getStatus(), AUTH_STATUS.VERIFIED);
 });
@@ -564,7 +564,7 @@ test('23. B13 核心：adminLogin 口令与 token 绝不写入 storage / setPref
       return { ok: true };
     },
   });
-  await h.flow.registerLocal('20990009007');
+  await h.flow.registerLocal('2099000117');
   h.setPrefCalls.length = 0;
   const r = await h.flow.adminLogin({ password });
   assert.equal(r.ok, true);
@@ -623,7 +623,7 @@ test('26. 角色变化回调：账号切换/降权/清会话时通知 UI 刷新�
   await h.flow.adminLogin({ password: 'pw' });
   const snapshots = [];
   h.flow.onRoleChange(s => snapshots.push(s));
-  h.flow.reRegister({ newId: '20990009009' });
+  h.flow.reRegister({ newId: '2099000120' });
   assert.ok(snapshots.length > 0);
   assert.equal(snapshots[snapshots.length - 1].isAdmin, false);
   assert.equal(snapshots[snapshots.length - 1].role, 'user');
@@ -733,7 +733,7 @@ test('31. 首用流程队列严格串行：policy → tutorial → auth → main
   assert.equal(blocked.ok, false);
   assert.equal(g.gate.currentStep(), GATE_STEPS.AUTH);
 
-  await g.authFlow.registerLocal('20990009007');
+  await g.authFlow.registerLocal('2099000117');
   const main = g.gate.completeCurrentStep();
   assert.equal(main.step, GATE_STEPS.MAIN);
   assert.equal(g.gate.currentStep(), GATE_STEPS.MAIN);
@@ -763,7 +763,7 @@ test('33. 核心约束：关闭首用声明与进入主界面全过程绝不触�
   const g = makeGateHarness();
   g.gate.acceptPolicy();
   g.gate.completeCurrentStep(); // tutorial
-  await g.authFlow.registerLocal('20990009007');
+  await g.authFlow.registerLocal('2099000117');
   g.gate.completeCurrentStep(); // auth -> main
   assert.equal(g.gate.currentStep(), GATE_STEPS.MAIN);
   assert.equal(g.nativeCalls.length, 0, '进入主界面绝不自动弹系统短信权限');
@@ -874,7 +874,7 @@ test('39. denied 授权状态下门控 auth 步不自动放行进入 main，保�
   const gate = createGateFlow({ storage, bus, authFlow });
   gate.acceptPolicy();
   gate.markTutorialDone();
-  await authFlow.registerLocal('20990009011');
+  await authFlow.registerLocal('2099000113');
   assert.equal(authFlow.getStatus(), 'denied');
   assert.equal(gate.currentStep(), GATE_STEPS.AUTH);
   const res = gate.completeCurrentStep();
@@ -886,7 +886,7 @@ test('40. 兼容纯内存 KV mock 存储（非 createStorage）时 authFlow 与 
   const kv = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
   const bus = createEventBus();
   const flow = createAuthFlow({ storage: kv, bus, httpJson: async () => { throw new Error('offline'); } });
-  await flow.registerLocal('20990009011');
+  await flow.registerLocal('2099000113');
   assert.equal(flow.getStatus(), 'offline_local');
   const gate = createGateFlow({ storage: kv, bus, authFlow: flow });
   assert.equal(gate.currentStep(), 'policy');

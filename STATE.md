@@ -95,7 +95,7 @@ python tools/state.py                   # 重新生成本文件
 
 
 ### 一、等用户的
-- [ ] **备份签名密钥** `android/xxmu.jks`（pass `<REDACTED>`）到网盘/邮箱。
+- [ ] **备份签名密钥** `android/xxmu.jks`（pass `XXMU_KS_PASS`）到网盘/邮箱。
 
 ### 二、等真机（没有设备，一律不能声称已验证）
 - [ ] **v2.15.0「四处写了没人读」抽查（新；headless 只验到渲染与文案，真点按钮/真损坏数据要在真机看）**…

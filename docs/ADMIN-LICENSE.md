@@ -26,10 +26,10 @@
 cd "D:\dsh\DSH Desktop\xxmu-app"
 
 # 单个
-python tools\gen_license.py 20990009019
+python tools\gen_license.py 20990000001
 
 # 批量
-python tools\gen_license.py 20990009019 20990009020 20990009021
+python tools\gen_license.py 20990000001 2099000106 2099000107
 
 # 从文件读（每行一个学号，# 开头是注释）
 python tools\gen_license.py --file ids.txt
@@ -43,8 +43,8 @@ python tools\gen_license.py --file ids.txt -o licenses.csv
 ```
 学号           激活码
 --------------------------------
-20990009019  24DN-JFSG-7NKV-RNBT
-20990009020  636R-9999-GRDM-5TR4
+20990000001  24DN-JFSG-7NKV-RNBT
+2099000106  636R-9999-GRDM-5TR4
 ```
 
 **把这个码发给对方即可**，对方在 App 激活页填「学号 + 激活码」。
@@ -64,7 +64,7 @@ python tools\gen_license.py --selftest
 
 ```js
 const ADMIN_IDS = [
-  // '20990009019',
+  // '20990000001',
 ];
 ```
 
@@ -72,7 +72,7 @@ const ADMIN_IDS = [
 
 ```js
 const ADMIN_IDS = [
-  '20990009019',    // ← 换成你的真实学号
+  '20990000001',    // ← 换成你的真实学号
 ];
 ```
 

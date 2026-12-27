@@ -77,7 +77,7 @@ xxmu-app/
 │   ├── chaoxing.py (332 行)  # 学习通只读：cookie 库→课程→作业/考试，三步接口
 │   └── sync_hw.py  (109 行)  # 作业一键同步：写 data/homework.json + web/homework.js + 推外部目录
 ├── data/                     # 抓取产物（会话/中间文件）
-│   ├── schedule.json (17.8 KB, 用户 20990009019, term 2026-2027-1, count 75)
+│   ├── schedule.json (17.8 KB, 用户 20990000001, term 2026-2027-1, count 75)
 │   ├── homework.json (10.1 KB, 7 门课 / 9 条作业 / 5 条待做)
 │   ├── session.json  (青果 cookie，时效性短)
 │   └── captcha.jpg
@@ -88,7 +88,7 @@ xxmu-app/
 
 ### schedule.json（web/data.js 里的 window.SCHEDULE）
 ```json
-{"user":"20990009019","synced_at":1793605751,"term":"2026-2027-1",
+{"user":"20990000001","synced_at":1793605751,"term":"2026-2027-1",
  "count":75,
  "cells":[{"day":1,"period":1,"courses":[
     {"name":"人体解剖学","teacher":"庞盼姣","weeks":"10-12[1-2]","room":"3301"}]}],
@@ -254,10 +254,10 @@ javac -source 8 -target 8 -encoding UTF-8 -bootclasspath android.jar \
 d8 --min-api 24 --output build build/classes/com/xxmu/helper/*.class
 cd build && zip -j app.dexed.apk classes.dex
 zipalign -f 4 app.dexed.apk app.aligned.apk
-apksigner sign --ks xxmu.jks --ks-pass pass:<REDACTED> --key-pass pass:<REDACTED> \
+apksigner sign --ks xxmu.jks --ks-pass env:XXMU_KS_PASS --key-pass env:XXMU_KS_PASS \
   --out app-signed.apk app.aligned.apk
 ```
-`xxmu.jks` 在 `android/xxmu.jks`（pass/keypass 都是 `<REDACTED>`），签名 SHA-256 = `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，**丢了就不能覆盖升级同包名**。`android.jar` 来自 `D:\android-sdk\platforms\android-33\android.jar`。
+`xxmu.jks` 在 `android/xxmu.jks`（pass/keypass 都是 `XXMU_KS_PASS`），签名 SHA-256 = `0e6848450afca6dfba98588c1c684367ee38a9e5752706a80f88ee8a11157799`，**丢了就不能覆盖升级同包名**。`android.jar` 来自 `D:\android-sdk\platforms\android-33\android.jar`。
 
 **JDK17 坑**：`d8.bat` / `apksigner.bat` 用了 `-Djava.ext.dirs`，在 JDK17 直接报 `Could not create the Java Virtual Machine`。必须改成 `java -cp <build-tools>/lib/d8.jar com.android.tools.r8.D8` 与 `java -jar <build-tools>/lib/apksigner.jar`。`build_apk.py` 已经这么写了。
 
