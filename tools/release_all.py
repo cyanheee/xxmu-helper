@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from publish_apk import ROOT, preflight, publish, verify
+from publish_apk import ROOT, preflight as scan_preflight, publish, verify
 
 REPO = 'cyanheee/xxmu-helper'
 
@@ -25,6 +25,14 @@ def github(path, body, method='POST', upload=False):
         return json.load(response)
 
 
+def preflight(notes_file):
+    if not notes_file:
+        raise SystemExit('发布需要 --notes-file 指定本次发版说明')
+    scan_preflight()
+    subprocess.run(['node', 'tools/check_web.js', '--release', '--notes', notes_file.resolve()],
+                   cwd=ROOT, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apk', required=True, type=Path)
@@ -35,7 +43,7 @@ def main():
     commit = git('rev-parse', 'HEAD')
     if git('status', '--porcelain'):
         raise SystemExit('请先提交发布内容并清理工作区')
-    preflight()
+    preflight(args.notes_file)
     blob = args.apk.read_bytes()
     version, _ = verify(args.apk)
     tag = 'v'+version

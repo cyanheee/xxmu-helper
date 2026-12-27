@@ -1,10 +1,16 @@
 {
   "name": "xxmu-helper",
-  "version": "2.23.1",
+  "version": "2.24.0",
   "private": true,
   "description": "河医大助手（Android WebView + ESM 前端 + Cloudflare Worker）",
   "scripts": {
     "build:web": "node tools/build_web.mjs",
+    "build:worker": "node tools/build_worker.mjs",
+    "quality": "node tools/quality-gate.mjs",
+    "test:java": "node tools/test_java_native.mjs",
+    "test:py": "python tools/test_pipeline_safety.py",
+    "test:contract": "node tests/contract/verify_host_contract.mjs web",
+    "test:legacy": "node -e \"console.log('历史参考：tools/test_*.js 针对旧 web/*.js，按需单独运行，不参与 v3 门禁')\"",
     "test:unit": "node --test \"tests/unit/**/*.test.mjs\"",
     "test:e2e": "node --test \"tests/e2e/**/*.test.mjs\""
   },
