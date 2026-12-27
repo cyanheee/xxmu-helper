@@ -1,61 +1,62 @@
-# -*- coding: utf-8 -*-
-"""版本号三处同改（外加 pages 无关）。用法： python -X utf8 tools/bump_ver.py 1.1.16 1116"""
-import io
+"""先验证所有版本声明，再逐文件替换；写入失败时恢复原文件。"""
 import os
+from pathlib import Path
+import re
 import sys
+from tempfile import NamedTemporaryFile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = Path(__file__).resolve().parents[1]
+FIELDS = [
+    ('web/about.js', r'''(?<=APP_VERSION = ')[\d.]+(?=')'''),
+    ('web/index.html', r'(?<=id="aboutVer">v)[\d.]+(?=<)'),
+    ('android/AndroidManifest.xml', r'(?<=android:versionName=")[\d.]+(?=")'),
+    ('android/AndroidManifest.xml', r'(?<=android:versionCode=")\d+(?=")'),
+]
 
 
-def main():
-    if len(sys.argv) < 3:
-        raise SystemExit('用法： python tools/bump_ver.py <versionName> <versionCode>')
-    ver = sys.argv[1]
-    code = sys.argv[2]
+def read_versions(root):
+    originals, versions = {}, []
+    for name, pattern in FIELDS:
+        path = root / name
+        originals[path] = path.read_bytes().decode('utf8')
+        hits = re.findall(pattern, originals[path])
+        if len(hits) != 1:
+            raise ValueError(f'{name} 版本声明缺失或重复')
+        versions.append(hits[0])
+    if len(set(versions[:3])) != 1:
+        raise ValueError('三处版本不一致')
+    return originals, versions[0], int(versions[3])
 
-    def swap(path, pairs):
-        p = os.path.join(ROOT, path)
-        s = io.open(p, encoding='utf-8').read()
-        for old, new in pairs:
-            if old not in s:
-                raise SystemExit('%s 里找不到 %r，先确认当前版本号' % (path, old))
-            s = s.replace(old, new, 1)
-        io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
-        print('ok  %s' % path)
 
-    import re
-    # about.js：APP_VERSION = 'x.y.z'
-    ab = os.path.join(ROOT, 'web/about.js')
-    s = io.open(ab, encoding='utf-8').read()
-    s2, n = re.subn(r"const APP_VERSION = '[\d.]+';", "const APP_VERSION = '%s';" % ver, s, count=1)
-    if not n:
-        raise SystemExit('web/about.js 里没找到 APP_VERSION')
-    io.open(ab, 'w', encoding='utf-8', newline='\n').write(s2)
-    print('ok  web/about.js')
+def replace(path, text):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+        tmp.write(text.encode('utf8'))
+    try:
+        temp.chmod(path.stat().st_mode)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
-    # index.html：#aboutVer 的静态文案
-    ix = os.path.join(ROOT, 'web/index.html')
-    s = io.open(ix, encoding='utf-8').read()
-    s2, n = re.subn(r'id="aboutVer">v[\d.]+<', 'id="aboutVer">v%s<' % ver, s, count=1)
-    if not n:
-        raise SystemExit('web/index.html 里没找到 id="aboutVer"')
-    io.open(ix, 'w', encoding='utf-8', newline='\n').write(s2)
-    print('ok  web/index.html')
 
-    # AndroidManifest：versionCode + versionName
-    mf = os.path.join(ROOT, 'android/AndroidManifest.xml')
-    s = io.open(mf, encoding='utf-8').read()
-    s2, n1 = re.subn(r'android:versionCode="\d+"', 'android:versionCode="%s"' % code, s, count=1)
-    s2b, n2 = re.subn(r'android:versionName="[\d.]+"', 'android:versionName="%s"' % ver, s2, count=1)
-    if not (n1 and n2):
-        raise SystemExit('AndroidManifest.xml 里 versionCode/versionName 没找全')
-    io.open(mf, 'w', encoding='utf-8', newline='\n').write(s2b)
-    print('ok  android/AndroidManifest.xml')
-
-    print('\n现在：%s / versionCode %s' % (ver, code))
-    print('别忘了跑：node tools/check_web.js && python tools/build_apk.py')
-    return 0
+def bump(version, code, root=ROOT):
+    original, _, old = read_versions(root)
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or not old < code <= 2100000000:
+        raise ValueError('请检查版本名并递增版本号')
+    updated = original.copy()
+    for (name, pattern), value in zip(FIELDS, [version]*3 + [str(code)]):
+        path = root / name
+        updated[path] = re.sub(pattern, value, updated[path])
+    written = []
+    try:
+        for path, text in updated.items():
+            replace(path, text)
+            written.append(path)
+    except BaseException:
+        for path in reversed(written):
+            replace(path, original[path])
+        raise
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    bump(sys.argv[1], int(sys.argv[2]))

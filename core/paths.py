@@ -12,6 +12,10 @@
     XXMU_TERM        学期标签，仅用于展示，如 2026-2027-1
 """
 import os
+import json
+from pathlib import Path
+
+PRIVATE = Path.home()/".xxmu"/"sync-data"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -35,14 +39,14 @@ def _flag(name, default):
 # 学习通 cookie 库：手机上是从 App 复制出来的，PC 上是 adb pull 下来的副本
 COOKIE_DB = env("XXMU_COOKIE_DB") or (
     "/sdcard/Download/DSH-Go/cx_cookies.db" if IS_ANDROID
-    else os.path.join(ROOT, "data", "cx_cookies.db")
+    else str(PRIVATE/"cx_cookies.db")
 )
 
 # 手机端 App 的外部数据目录（不重打包换数据用的投放位置）
 PUSH_DIR = env("XXMU_PUSH_DIR") or "/sdcard/Android/data/com.xxmu.helper/files"
 
-# 是否推送：Android 默认开，PC 默认关（PC 上直接重打包或手动 adb push）
-PUSH = _flag("XXMU_PUSH", IS_ANDROID)
+# 是否推送：默认关（PC 上直接重打包或手动 adb push）
+PUSH = _flag("XXMU_PUSH", False)
 
 # 学期参数
 XN = env("XXMU_XN", "2026")
@@ -55,3 +59,21 @@ def describe():
     return ("platform=%s | cookie_db=%s | push=%s(%s) | xn=%s xq=%s"
             % ("android" if IS_ANDROID else "pc", COOKIE_DB,
                PUSH, PUSH_DIR, XN, XQ))
+
+
+def store(kind, data, public=False):
+    PRIVATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (PRIVATE/(kind+'.json')).write_text(json.dumps(data, ensure_ascii=False), encoding='utf8')
+    if not public:
+        return
+    if any(data.get(k) for k in ('user', 'works', 'cells', 'courses', 'exams', 'errors')):
+        raise ValueError('个人同步结果不能写入公开种子')
+    # 空种子仅由固定字段生成，未知字段一律不复制。
+    if kind == 'schedule':
+        import times
+        name, var = 'data.js', 'SCHEDULE'
+        seed = dict(user='', cells=[], courses=[], times=times.TIMES, term=TERM, count=0)
+    else:
+        name, var = 'homework.js', 'HOMEWORK'
+        seed = dict(works=[], exams=[], total=0, pending=0, errors=[], courses=0)
+    (Path(ROOT)/'web'/name).write_text(f'window.{var} = {json.dumps(seed)};\n', encoding='utf8')

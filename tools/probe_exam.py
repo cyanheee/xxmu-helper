@@ -9,16 +9,15 @@
 """
 import json, os, re, urllib.request
 
-BASE = "https://qgjw.xxmu.edu.cn"
+BASE = "https://qgjw.hamu.edu.cn"
 UA = ("Mozilla/5.0 (Linux; Android 14; PLK110) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
 HERE = os.path.dirname(os.path.abspath(__file__))
-SESS = os.path.join(HERE, "..", "data", "session.json")
+SESS = os.path.join(os.path.expanduser("~"), ".xxmu", "sync-data", "session.json")
 
 cookie = ""
 try:
     cookie = json.load(open(SESS, encoding="utf-8"))["cookie"]
-    print("SESSION cookie len=%d : %s..." % (len(cookie), cookie[:40]))
 except Exception as e:
     print("NO_SESSION", e)
 
@@ -78,6 +77,5 @@ for p in CANDS:
                 "凭证已失效", "请重新登录")}
         print("== %s len=%d ==" % (p, len(html)))
         print("   %s" % kws)
-        print("   " + repr(html[:300]))
     except Exception as e:
         print("== %s ERR %s ==" % (p, e))

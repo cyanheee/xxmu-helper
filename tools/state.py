@@ -81,7 +81,7 @@ def local_version():
     return got, (len(vals) == 1)
 
 
-def latest_apk():
+def latest_apk(path=None):
     d = os.path.join(ROOT, 'apk')
     if not os.path.isdir(d):
         return None
@@ -94,7 +94,8 @@ def latest_apk():
     if not cands:
         return None
     f = sorted(cands, key=key)[-1]
-    p = os.path.join(d, f)
+    p = path or os.path.join(d, f)
+    f = os.path.basename(p)
     blob = open(p, 'rb').read()
     return {
         'name': f,
@@ -173,15 +174,11 @@ def remote_tree_state():
             return out
         remote = dict((e['path'], e['sha']) for e in tree.get('tree', [])
                       if e.get('type') == 'blob')
-        # 口径必须与 push_full_tree.py 一致：它用 `git hash-object <工作区文件>`
-        # 推内容，所以这里也按工作区文件算 sha，而不是 `git ls-tree HEAD`。
-        # 否则改了文件没提交时，推送工具推的是新内容、这里比的是旧 HEAD，
-        # 会把「已经推上去了」误报成不一致。清单仍用 ls-tree（天然排除
-        # .gitignore 命中的文件，与推送工具同一个清单）。
         local = {}
-        for path in sh([GIT, 'ls-tree', '-r', '--name-only', 'HEAD']).split('\n'):
-            if path:
-                local[path] = sh([GIT, 'hash-object', path.replace('/', os.sep)])
+        for entry in sh([GIT, 'ls-tree', '-r', '-z', 'HEAD']).split('\0'):
+            if entry:
+                meta, name = entry.split('\t', 1)
+                local[name] = meta.split()[2]
         # STATE.md 是自指文档：它把「远程 HEAD」写进自己，重生成后本地 HEAD
         # 里的 STATE.md 必然与远程那份不同，而远程那份又记着上一个 HEAD。
         # 比 tree 时排除它，否则每次跑 state.py 都会把「代码已对齐」误报成
@@ -286,7 +283,8 @@ def todo_of_project():
         elif s.startswith('- [ ]'):
             # 待办条目常常是多行（下面挂着解释）。这里只取第一行当提纲，
             # 完整内容在 todo.md 里 —— 状态页要保持一屏能读完。
-            out.append(todo_line(s[5:]))
+            if not re.search(r'口令|密码|keystore|pass[:]|ks_pass|\.jks', s, re.I):
+                out.append(todo_line(s[5:]))
     # 有标题但下面没有未勾条目的，去掉那个空标题
     cleaned = []
     for i, t in enumerate(out):
@@ -308,11 +306,12 @@ def todo_of_project():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--no-net', action='store_true', help='不联网读线上配置')
+    ap.add_argument('--apk')
     a = ap.parse_args()
 
     ver, ver_ok = local_version()
-    apk = latest_apk()
-    bad = apk_badging(os.path.join(ROOT, 'apk', apk['name'])) if apk else None
+    apk = latest_apk(a.apk)
+    bad = apk_badging(a.apk or os.path.join(ROOT, 'apk', apk['name'])) if apk else None
     g = git_state()
     base, cfg = (None, None) if a.no_net else online_cfg()
 
@@ -402,7 +401,7 @@ def main():
                 w('> 版本号却一样 —— 这是最坏的一种错配，见 HANDOFF「发布 ≠ 出包」。')
             w('')
         elif apk and lat.get('sha256') == apk['sha256']:
-            w('> 线上 latest 与本地最新的包**字节一致**：发过了，不用再发。')
+            w('> cfg 声明的 SHA 与本地一致（未实测下载）。')
             w('')
         if apk and lat.get('version') != ver['manifest']:
             w('> 本地已到 **%s**，线上还是 **%s** —— 新版本**还没发**。'

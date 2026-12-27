@@ -6,7 +6,7 @@ def parse(html):
     """返回 [{day, period, courses:[{name, teacher, weeks, room}]}]"""
     out = []
     # 每个单元格: <div class='div1' id='kXY'> ... <span class="xkinfo">...</span>
-    for m in re.finditer(r"class='div1'\s+id='k(\d)(\d)'\s*>(.*?)</div>\s*</td>", html, re.S):
+    for m in re.finditer(r"class='div1'\s+id='k([1-7])[-_:]?(\d{1,2})'\s*>(.*?)</div>\s*</td>", html, re.S):
         day, period, body = int(m.group(1)), int(m.group(2)), m.group(3)
         courses = []
         for c in re.finditer(r"<div style='padding-bottom:5px;clear:both;'>"
