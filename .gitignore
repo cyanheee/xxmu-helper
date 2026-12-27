@@ -110,3 +110,17 @@ _*.tmp
 # 但 source.txt 是把全部源码拼成的一个 1.1 MB 大文件，
 # 内容与 web/、android/、core/ 里的源码完全重复，提交它只会让 diff 变脏。
 publish/srcreg/source.txt
+
+# === quality refactor additions ===
+/node_modules/
+/build/
+/web/dist/
+/_edgeprof_*/
+/data/schedule.json
+/data/homework.json
+/web/data/schedule.json
+/deliverables/*.apk
+/.env
+/.env.local
+*.p12
+*.pfx
