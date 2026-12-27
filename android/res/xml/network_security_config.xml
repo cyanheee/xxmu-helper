@@ -39,12 +39,11 @@
         <!-- 校报电子版：wiki.js 里那条 http://xxmu.ihwrm.com/ 会 302 到 https，
              但跳转前的那一跳是明文，先留着 -->
         <domain includeSubdomains="true">ihwrm.com</domain>
-        <!-- 胖乖生活（饮水机）h5 与接口 -->
-        <domain includeSubdomains="true">qiekj.com</domain>
+        <!-- 新校域仅兼容旧静态资源，桥携带凭据仍要求 HTTPS。 -->
+        <domain includeSubdomains="true">hamu.edu.cn</domain>
         <!-- 学习通 / 超星 -->
         <domain includeSubdomains="true">chaoxing.com</domain>
         <domain includeSubdomains="true">chaoxing.cn</domain>
-        <domain includeSubdomains="true">edu.cn</domain>
     </domain-config>
 
 </network-security-config>

@@ -50,7 +50,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
     private Button torch;
     private Camera cam;
     private boolean flashOn;
-    private boolean surfaceReady;
+    private boolean surfaceReady, resumed;
 
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
     private final AtomicBoolean decoding = new AtomicBoolean(false);
@@ -149,7 +149,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void start() {
-        if (surfaceReady) openCamera();
+        if (surfaceReady && resumed && cam == null && !isFinishing()
+                && checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera();
     }
 
     // ---------------------------------------------------------------- 相机
@@ -190,7 +191,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
             Camera.Size best = pickSize(p.getSupportedPreviewSizes());
             if (best != null) {
                 p.setPreviewSize(best.width, best.height);
-                p.setPictureSize(best.width, best.height);
+
             }
             List<String> modes = p.getSupportedFocusModes();
             if (modes != null
@@ -209,25 +210,28 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
             public void onPreviewFrame(byte[] data, Camera c) {
                 if (data == null) return;
                 if (!decoding.compareAndSet(false, true)) return;  // 上一帧还在解
-                Camera.Size sz = c.getParameters().getPreviewSize();
+                try {
+                    Camera.Size sz = c.getParameters().getPreviewSize();
                 final byte[] crop = cropY(data, sz.width, sz.height);
                 final int cw = cropW(sz.width), ch = cropH(sz.height);
                 pool.execute(new Runnable() {
                     public void run() {
                         try {
                             Result r = QrDecoder.decodeYuv(crop, cw, ch);
-                            if (r != null && r.getText() != null) done(r.getText());
+                            if (r != null && r.getText() != null) done(r.getText(), c);
                         } catch (Throwable ignored) {
                         } finally {
                             decoding.set(false);
                         }
                     }
                 });
+                } catch (RuntimeException rejected) { decoding.set(false); }
             }
         });
         try {
             cam.startPreview();
         } catch (Throwable e) {
+            release();
             tip.setText("启动预览失败，可以改用相册选图");
         }
     }
@@ -284,9 +288,10 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
         flashOn = false;
     }
 
-    private void done(final String text) {
+    private void done(final String text, Camera source) {
         ui.post(new Runnable() {
             public void run() {
+                if (!resumed || cam != source || isFinishing()) return;
                 release();
                 Intent it = new Intent();
                 it.putExtra(EXTRA_TEXT, text);
@@ -321,6 +326,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     protected void onPause() {
+        resumed = false;
         super.onPause();
         release();
     }
@@ -328,7 +334,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     protected void onResume() {
         super.onResume();
-        if (surfaceReady) openCamera();
+        resumed = true;
+        start();
     }
 
     @Override

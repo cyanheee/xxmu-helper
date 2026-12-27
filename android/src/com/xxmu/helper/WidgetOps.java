@@ -35,7 +35,7 @@ public final class WidgetOps {
     /** 一门课。字段与 web 端 clone() 对齐，但只用组件需要的那些。 */
     public static final class Course {
         public String name = "";
-        public String room = "";
+        public String room = "", teacher = "", ref = "";
         public int day = 0;                 // 周一=1 … 周日=7
         public int[] weeks = new int[0];
         public int[] periods = new int[0];
@@ -45,6 +45,8 @@ public final class WidgetOps {
             Course c = new Course();
             c.name = name;
             c.room = room;
+            c.teacher = teacher;
+            c.ref = ref;
             c.day = day;
             c.weeks = weeks.clone();
             c.periods = periods.clone();
@@ -99,7 +101,7 @@ public final class WidgetOps {
                 int a = num(p.substring(0, dash), -1);
                 int b = num(p.substring(dash + 1), -1);
                 if (a > 0 && b >= a && b - a < 60) {
-                    for (int n = a; n <= b; n++) out.add(Integer.valueOf(n));
+                    for (int n = 0; n <= b - a; n++) out.add(a + n);
                 }
                 continue;
             }
@@ -163,6 +165,54 @@ public final class WidgetOps {
      * 每条 op 是一个扁平 key/value 列表：type / name / day / weeks / periods / room /
      * from.day / from.weeks / from.periods / to.day / to.weeks / to.periods / to.room。
      */
+    private static int[] subset(int[] values, int[] filter, boolean selected) {
+        int[] out = new int[values.length];
+        int n = 0;
+        for (int value : values) if ((filter.length == 0 || has(filter, value)) == selected) out[n++] = value;
+        return java.util.Arrays.copyOf(out, n);
+    }
+
+    private static void append(List<Course> out, Course original, int[] weeks, int[] periods) {
+        if (weeks.length == 0 || periods.length == 0) return;
+        Course c = original.copy();
+        c.weeks = weeks;
+        c.periods = periods;
+        out.add(c);
+    }
+
+    private static List<Course> instances(List<Course> courses, List<String> op, String type) {
+        List<Course> out = new ArrayList<>();
+        int day = getInt(op, "from.day", getInt(op, "day", 0));
+        int[] weeks = ints(get(op, "from.weeks", get(op, "weeks", "")));
+        int[] periods = ints(get(op, "from.periods", get(op, "periods", "")));
+        String name = get(op, "name", ""), ref = get(op, "courseRef", "");
+        String room = get(op, "room", ""), teacher = get(op, "teacher", "");
+        boolean holiday = "holiday".equals(type);
+        if (holiday ? weeks.length == 0 : name.isEmpty() && ref.isEmpty()) return courses;
+        for (Course c : courses) {
+            if ((day > 0 && day != c.day) || (!holiday && (
+                    (!ref.isEmpty() && !ref.equals(c.ref)) || (!name.isEmpty() && !clean(name).equals(clean(c.name)))
+                    || (!room.isEmpty() && !room.equals(c.room)) || (!teacher.isEmpty() && !teacher.equals(c.teacher))))) {
+                out.add(c);
+                continue;
+            }
+            int[] selected = subset(c.weeks, weeks, true);
+            int[] slots = subset(c.periods, periods, true);
+            if (selected.length == 0 || slots.length == 0) { out.add(c); continue; }
+            append(out, c, subset(c.weeks, weeks, false), c.periods);
+            append(out, c, selected, subset(c.periods, periods, false));
+            if ("move".equals(type)) {
+                Course moved = c.copy();
+                moved.day = getInt(op, "to.day", c.day);
+                String target = get(op, "to.room", "");
+                if (!target.isEmpty()) moved.room = target;
+                int[] tw = ints(get(op, "to.weeks", "")), tp = ints(get(op, "to.periods", ""));
+                append(out, moved, tw.length == 0 ? selected : tw, tp.length == 0 ? slots : tp);
+            }
+        }
+        return out;
+    }
+
     public static List<Course> apply(List<Course> courses, List<List<String>> ops) {
         List<Course> out = new ArrayList<Course>();
         if (courses != null) for (int i = 0; i < courses.size(); i++) {
@@ -173,11 +223,25 @@ public final class WidgetOps {
 
         for (int i = 0; i < ops.size(); i++) {
             List<String> op = ops.get(i);
-            String type = get(op, "type", "");
+            String type = get(op, "type", get(op, "op", ""));
+            if (getInt(op, "v", 1) == 2) {
+                int max = getInt(op, "totalWeeks", 21);
+                for (String key : new String[]{"weeks", "from.weeks", "to.weeks"}) {
+                    for (int week : ints(get(op, key, ""))) {
+                        if (week > max) throw new IllegalArgumentException("改课周次超出学期：第 " + week + " 周");
+                    }
+                }
+                if ("stop".equals(type) || "move".equals(type) || "holiday".equals(type)) {
+                    out = instances(out, op, type);
+                    continue;
+                }
+            }
             if ("add".equals(type)) {
                 Course a = make(get(op, "name", ""), get(op, "room", ""),
                         getInt(op, "day", 0),
                         ints(get(op, "weeks", "")), ints(get(op, "periods", "")));
+                a.teacher = get(op, "teacher", "");
+                a.ref = get(op, "courseRef", "");
                 a.cmd = true;      // 指令加进来的课永远带标记，与教务原始记录区分
                 out.add(a);
             } else if ("stop".equals(type)) {

@@ -20,10 +20,13 @@ public final class PickupSmsParser {
         public final String place;   // 驿站/快递柜/快递点
         public final String code;    // 取件码
         public final String tail;    // 快递单号尾号，可空
-        public final String raw;
-        public Row(String plat, String courier, String place, String code, String tail, String raw) {
+        public final String waybillTail, station, platform, confidence;
+        public final long timeMs;
+        public Row(String plat, String courier, String place, String code, String tail, long timeMs, String confidence) {
             this.plat = plat; this.courier = courier; this.place = place;
-            this.code = code; this.tail = tail; this.raw = raw;
+            this.code = code; this.tail = tail;
+            this.platform = plat; this.station = place; this.waybillTail = tail;
+            this.timeMs = timeMs; this.confidence = confidence;
         }
     }
 
@@ -85,14 +88,9 @@ public final class PickupSmsParser {
         String m = regex(t, "(?:取件码|取货码|提货码|签收码|开箱码)[:为是]?([A-Za-z0-9-]{3,20})");
         if (!m.isEmpty()) return trimCode(m);
         // 货架码：7-2-3312 / 3-14-02 / 24-2-11001
-        m = regex(t, "[^0-9A-Za-z]([A-Za-z0-9]{1,4}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,6})(?:[^0-9A-Za-z]|$)");
+        m = regex(t, "(?:货号|柜号|凭|凭码)[:为是]?([A-Za-z0-9-]{3,15})");
         if (!m.isEmpty()) return m;
-        // 快递单号式：CS20332488535648960A
-        m = regex(t, "([A-Za-z]{2}\\d{10,20}[A-Za-z]?)");
-        if (!m.isEmpty()) return m;
-        // 4~6 位纯数字（手机号/日期已排除在显式写法之后）
-        m = regex(t, "(?:^|[^0-9])(\\d{4,6})(?:[^0-9]|$)");
-        return m;
+        return regex(t, "(?:^|[^0-9A-Za-z])([A-Za-z0-9]{1,4}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,6})(?:[^0-9A-Za-z]|$)");
     }
 
     /** 快递单号尾号（卡片式 5G 消息常见「快递单号 尾号9487」）——查轨迹时当手机尾号用，可为空 */
@@ -144,11 +142,15 @@ public final class PickupSmsParser {
 
     /** 把一条短信解析成 Row；不是取件短信返回 null */
     public static Row parse(String sms) {
+        return parse(sms, 0);
+    }
+
+    public static Row parse(String sms, long timeMs) {
         if (!isPickup(sms)) return null;
-        String raw = sms.trim();
-        if (raw.length() > 200) raw = raw.substring(0, 200);
-        return new Row(platformOf(sms), courierOf(sms), placeOf(sms),
-                codeOf(sms), tailOf(sms), raw);
+        String safe = sms.replaceAll("1[3-9][0-9]{9}", "***");
+        String code = codeOf(safe);
+        String confidence = !code.isEmpty() && safe.matches("(?s).*(取件码|取货码|提货码|签收码|开箱码).*") ? "high" : "low";
+        return new Row(platformOf(safe), courierOf(safe), placeOf(safe), code, tailOf(safe), timeMs, confidence);
     }
 
     private static String trimCode(String c) {
