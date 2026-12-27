@@ -1,0 +1,41 @@
+html:not([data-theme]) { background: #efe2c8; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]), html:not([data-theme]) body { background: #241e1a; color-scheme: dark; }
+}
+
+html[data-skin="classic"] .hwbadge:is([style*="#9aa0a6" i], [style*="154, 160, 166"], [data-unknown]) {
+  color: #5f6368 !important;
+}
+html[data-skin="classic"][data-theme="dark"] .hwbadge:is([style*="#9aa0a6" i], [style*="154, 160, 166"], [data-unknown]) {
+  color: #c8b79c !important;
+}
+html[data-skin="nova"][data-theme="light"] :is(.nv-ticket-shell, #grid) { --n-ink-3: #43565e; }
+
+/* 只换强调色和材料，沿用原有明暗档文字和排版。 */
+html[lang][data-skin="nova"][data-variant="cyber"][data-theme] {
+  --n-accent: #146493; --n-accent-hi: #1985b0; --n-graphite: #203e59; --n-m-glass: #cee1ed;
+}
+html[lang][data-skin="nova"][data-variant="ink"][data-theme] {
+  --n-accent: #305c64; --n-accent-hi: #507b83; --n-graphite: #253b42; --n-m-glass: #d8e2df;
+}
+html[lang][data-skin="nova"][data-variant="ghibli"][data-theme] {
+  --n-accent: #42653c; --n-accent-hi: #608450; --n-graphite: #374c40; --n-m-glass: #dbe4d2;
+}
+html[lang][data-skin="nova"][data-theme="dark"][data-variant] {
+  --n-accent: #a5cdd6; --n-accent-hi: #c7e9ec;
+}
+html[lang][data-skin="nova"][data-theme="dark"][data-variant="cyber"] { --n-accent: #7bdcff; }
+html[lang][data-skin="nova"][data-theme="dark"][data-variant="ghibli"] { --n-accent: #bbe49f; }
+#skinInline .skin-wrap { flex-wrap: wrap; }
+#skinInline .skin-opt { flex: 1 1 28%; white-space: nowrap; }
+:is(#themeInline, #skinInline, [data-organ], #eg-stage) :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* 层内 important 优先于旧文件的无层 important，包括 pop 和伪元素。 */
+@layer accessibility {
+  html[data-motion="reduced"], html[data-motion="reduced"] :is(*), html[data-motion="reduced"] *::before, html[data-motion="reduced"] *::after {
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+}
