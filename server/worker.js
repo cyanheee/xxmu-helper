@@ -123,6 +123,32 @@ async function codeFor(secret, id) {
 
 function now() { return Math.floor(Date.now() / 1000); }
 
+// 服务端密钥强度：存在、足够长、彼此不同、不是一眼能猜到的占位值。
+function weakKeyValue(v) {
+  const s = typeof v === 'string' ? v : '';
+  if (s.length < 16) return true;
+  if (new Set(s).size < 6) return true;           // 单字符重复 / 低熵串
+  const low = s.toLowerCase();
+  for (const w of ['changeme', 'change-me', 'placeholder', 'your-', 'example', 'password', 'default']) {
+    if (low.includes(w)) return true;
+  }
+  return false;
+}
+
+function serverKeyProblem(env, needSecret) {
+  if (weakKeyValue(env.ADMIN_KEY)) return 'ADMIN_KEY';
+  if (weakKeyValue(env.SIGN_KEY)) return 'SIGN_KEY';
+  if (constEq(String(env.ADMIN_KEY), String(env.SIGN_KEY))) return 'same';
+  if (needSecret && weakKeyValue(env.SECRET)) return 'SECRET';
+  return '';
+}
+
+function requireServerKeys(env, needSecret) {
+  if (serverKeyProblem(env, needSecret)) {
+    throw new Failure(500, '服务端配置错误，请联系管理员');
+  }
+}
+
 function signKey(env) {
   const k = env.SIGN_KEY;
   if (!k || String(k).length < 16) {
@@ -131,26 +157,32 @@ function signKey(env) {
   return k;
 }
 
-async function makeTicket(env, id, fp, exp, role) {
-
-  const body = role ? (id + '|' + fp + '|' + exp + '|' + role) : (id + '|' + fp + '|' + exp);
-  return exp + '.' + (await hmacHex(signKey(env), body));
+// 票据 v2：exp.<role>.<dg>.<hmac>。带设备代次 dg，设备解绑/重新登记后旧票失效。
+// 旧格式（exp.hmac，无 dg）在升级后一律失效，旧客户端重新激活即可换新票。
+async function makeTicket(env, id, fp, exp, role, dg) {
+  const r = role || 'u';
+  const g = dg || '-';
+  const sig = await hmacHex(signKey(env), 'v2|' + id + '|' + fp + '|' + exp + '|' + r + '|' + g);
+  return exp + '.' + r + '.' + g + '.' + sig;
 }
 
 async function checkTicket(env, id, fp, ticket) {
   const t = String(ticket || '');
-  const dot = t.indexOf('.');
-  if (dot <= 0) return null;
-  const exp = parseInt(t.slice(0, dot), 10);
+  const parts = t.split('.');
+  if (parts.length !== 4) return null;
+  const exp = parseInt(parts[0], 10);
   if (!exp || exp < now()) return null;
-  for (const role of ['', 'admin']) {
-    const want = await makeTicket(env, id, fp, exp, role);
-    if (want.length !== t.length) continue;
-    let d = 0;
-    for (let i = 0; i < t.length; i++) d |= t.charCodeAt(i) ^ want.charCodeAt(i);
-    if (d === 0) return { exp: exp, role: role };
-  }
-  return null;
+  const role = parts[1] === 'admin' ? 'admin' : parts[1] === 'u' ? '' : null;
+  if (role === null) return null;
+  const dg = parts[2] === '-' ? '' : parts[2];
+  if (dg && !/^[A-Za-z0-9_-]{1,64}$/.test(dg)) return null;
+  if (!/^[a-f0-9]{64}$/.test(parts[3])) return null;
+  const want = await makeTicket(env, id, fp, exp, role, dg);
+  if (want.length !== t.length) return null;
+  let d = 0;
+  for (let i = 0; i < t.length; i++) d |= t.charCodeAt(i) ^ want.charCodeAt(i);
+  if (d !== 0) return null;
+  return { exp: exp, role: role, dg: dg };
 }
 
 function maxDev(cfg) {
@@ -406,45 +438,172 @@ async function serial(key,work) {
   try { return await task; }
   finally { if (pendingWrites.get(key)===task) pendingWrites.delete(key); }
 }
+
+// ---- 图库索引：每张图独立 metadata（phmeta:<k>）为准，ph:idx 仅作可重建列表缓存 ----
+const PHOTO_KEY_RE=/^p[0-9a-z]{6,32}$/;
+function photoRowNorm(r) {
+  return {
+    k:r.k,
+    at:Number.isSafeInteger(r.at)?r.at:0,
+    id:typeof r.id==='string'?r.id:'',
+    cap:typeof r.cap==='string'?r.cap:'',
+    w:Number.isSafeInteger(r.w)?r.w:0,
+    h:Number.isSafeInteger(r.h)?r.h:0,
+    st:typeof r.st==='string'?r.st:'p',
+    rot:[0,90,180,270].includes(r.rot)?r.rot:0,
+  };
+}
+const photoRowSame=(a,b)=>JSON.stringify(photoRowNorm(a))===JSON.stringify(photoRowNorm(b));
 async function getPhotoIdx(env) {
   try {
-    const rows=await get(env,PHOTO_IDX,x=>Array.isArray(x)&&x.every(r=>plain(r)&&/^p[0-9a-z]{6,32}$/.test(r.k)));
+    const rows=await get(env,PHOTO_IDX,x=>Array.isArray(x)&&x.every(r=>plain(r)&&
+      typeof r.k==='string'&&PHOTO_KEY_RE.test(r.k))&&
+      new Set(x.map(r=>r.k)).size===x.length);
     return {status:rows===null?'missing':'ok',rows:rows||[]};
   } catch(e) {
     if (!(e instanceof Failure)) throw e;
     return {status:'corrupt'};
   }
 }
+async function loadPhotoMetas(env) {
+  const out=[];
+  for (const {name,metadata} of await keys(env,'phmeta:')) {
+    const k=name.slice(7);
+    requireThat(PHOTO_KEY_RE.test(k),503,'图库记录异常');
+    let row=metadata;
+    if (!row) row=await get(env,name);
+    requireThat(plain(row)&&row.k===k&&PHOTO_KEY_RE.test(row.k),503,'图库记录异常');
+    out.push(photoRowNorm(row));
+  }
+  return out;
+}
+// 版本号校验 + 冲突重试的索引写入。mutate 在读到最新索引后执行。
+async function updatePhotoIdx(env,mutate) {
+  for (let attempt=0; attempt<5; attempt++) {
+    const rev0=await env.AUTH.get('ph:idxRev');
+    const idx=await getPhotoIdx(env);
+    if (idx.status==='corrupt') throw new Failure(503,'图库索引异常，请先恢复索引');
+    const rows=mutate(idx.rows.map(r=>({...r})));
+    requireThat(Array.isArray(rows),503,'图库索引异常');
+    requireThat(rows.length<=PHOTO_CAP,409,'图库满了，等管理员清理一些再传。');
+    const rev1=await env.AUTH.get('ph:idxRev');
+    if (rev0!==rev1) continue;
+    const sorted=rows.slice().sort((a,b)=>b.at-a.at);
+    await put(env,PHOTO_IDX,sorted);
+    await put(env,'ph:idxRev',crypto.randomUUID());
+    return sorted;
+  }
+  throw new Failure(409,'图库索引正忙，请重试');
+}
 async function photoRows(env,cleanup=false) {
   const index=await getPhotoIdx(env);
   requireThat(index.status==='ok'||(!cleanup&&index.status==='missing'),503,'图库索引异常，请先恢复索引');
-  return index.rows;
+  const metas=await loadPhotoMetas(env);
+  let changed=index.status==='missing'&&metas.length>0;
+  const merged=()=>{
+    const map=new Map(index.rows.map(r=>[r.k,r]));
+    for (const m of metas) {
+      const cur=map.get(m.k);
+      if (!cur||!photoRowSame(cur,m)) { map.set(m.k,m); changed=true; }
+    }
+    return [...map.values()].sort((a,b)=>b.at-a.at);
+  };
+  const rows=merged();
+  if (!changed) return rows;
+  // 索引与 phmeta 失步：按 phmeta 合并且重建索引
+  return await updatePhotoIdx(env,current=>{
+    const map=new Map(current.map(r=>[r.k,r]));
+    for (const m of metas) map.set(m.k,m);
+    return [...map.values()];
+  });
 }
-async function orphan(env,b) {
-  const live=new Set((await photoRows(env,true)).map(x=>x.k));
-  const rows=[];
+async function savePhotoMeta(env,row) {
+  const norm=photoRowNorm(row);
+  await put(env,'phmeta:'+norm.k,norm,{metadata:norm});
+  return norm;
+}
+async function scanOrphans(env,live) {
+  const out=[];
   for (const {name,metadata} of await keys(env,'ph:')) {
     const k=name.slice(3), at=metadata?.at;
-    if (/^p[0-9a-z]{6,32}$/.test(k)&&!live.has(k)&&Number.isSafeInteger(at)&&at>0&&at<now()-DAY) rows.push(k);
+    if (PHOTO_KEY_RE.test(k)&&!live.has(k)&&Number.isSafeInteger(at)&&at>0&&at<now()-DAY) out.push({k,at});
   }
-  let removed=0;
-  if (b.confirm===true) {
-    for (const k of rows) {
-      if ((await photoRows(env,true)).some(r=>r.k===k)) continue;
-      await env.AUTH.delete('ph:'+k);
-      removed++;
-    }
-    await audit(env,'photo_orphan',[]);
-  }
-  return json({ok:true,rows,removed,preview:b.confirm!==true});
+  return out;
 }
-async function putPhotoIdx(env,rows) {
-  const merged=new Map((await photoRows(env)).map(r=>[r.k,r]));
-  const {k,act}=env.body||{};
-  if (act==='del') merged.delete(k);
-  for (const row of rows) if (row.k===k || (!act&&!merged.has(row.k))) merged.set(row.k,row);
-  requireThat(merged.size<=PHOTO_CAP,409);
-  await put(env,PHOTO_IDX,[...merged.values()].sort((a,b)=>b.at-a.at));
+const ORPHAN_TOKEN_RE=/^[a-z0-9-]{16,64}$/;
+async function orphanPreview(env) {
+  const rows=await photoRows(env,true);          // 索引必须存在且可解析
+  const live=new Set(rows.map(x=>x.k));
+  const candidates=await scanOrphans(env,live);
+  const emptyIndex=live.size===0;
+  const warn=emptyIndex&&candidates.length>5
+    ? '索引为空但存在大量超期实体（可能索引丢失）；确认清理需显式传 ackEmptyIndex=true，请先核对索引'
+    : '';
+  const token=crypto.randomUUID().replace(/-/g,'');
+  const expiresAt=now()+15*60;
+  await put(env,'ph:orphan:'+token,{token,expiresAt,candidates,emptyIndex,
+    idxRev:(await env.AUTH.get('ph:idxRev'))||'',createdAt:now()},{expirationTtl:20*60});
+  return json({ok:true,preview:true,rows:candidates.map(c=>c.k),candidates,count:candidates.length,
+    token,expiresAt,warning:warn,truncated:false});
+}
+async function orphanConfirm(env,b) {
+  const token=String(b.token||'');
+  requireThat(ORPHAN_TOKEN_RE.test(token),400,'缺少预览令牌，请先重新预览');
+  const stored=await get(env,'ph:orphan:'+token);
+  requireThat(stored&&Array.isArray(stored.candidates),409,'预览已失效，请重新预览');
+  requireThat(Number.isSafeInteger(stored.expiresAt)&&stored.expiresAt>now(),409,'预览已过期，请重新预览');
+  // 确认时重新读取索引并重算当前孤儿集合，只删除 token 候选与当前孤儿的交集
+  const rows=await photoRows(env,true);
+  const live=new Set(rows.map(x=>x.k));
+  const current=await scanOrphans(env,live);
+  const currentMap=new Map(current.map(c=>[c.k,c.at]));
+  const picked=[];
+  for (const c of stored.candidates) {
+    const k=c&&typeof c.k==='string'?c.k:'';
+    if (PHOTO_KEY_RE.test(k)&&!live.has(k)&&currentMap.has(k)) picked.push(k);
+  }
+  if (live.size===0&&picked.length>5&&b.ackEmptyIndex!==true) {
+    throw new Failure(409,'索引为空但待清理实体异常多，请先核对索引；确认无误请传 ackEmptyIndex:true');
+  }
+  let removed=0; const removedKeys=[];
+  for (const k of picked) {
+    const fresh=await photoRows(env,true);
+    if (fresh.some(r=>r.k===k)) continue;
+    const ent=await env.AUTH.get('ph:'+k,'arrayBuffer');
+    if (!ent) continue;
+    const at=currentMap.get(k);
+    await env.AUTH.put('ph:trash:'+token+':'+k,ent,{metadata:{k,at,orphanToken:token},expirationTtl:7*DAY});
+    await env.AUTH.delete('ph:'+k);
+    await env.AUTH.delete('phmeta:'+k);
+    removed++; removedKeys.push(k);
+  }
+  await env.AUTH.delete('ph:orphan:'+token);
+  await audit(env,'photo_orphan',[]);
+  return json({ok:true,preview:false,removed,count:removed,rows:removedKeys,token});
+}
+async function orphanRestore(env,b) {
+  const token=String(b.token||'');
+  requireThat(ORPHAN_TOKEN_RE.test(token),400,'缺少预览令牌');
+  const prefix='ph:trash:'+token+':';
+  let restored=0; const rows=[];
+  for (const {name,metadata} of await keys(env,prefix)) {
+    const k=name.slice(prefix.length);
+    if (!PHOTO_KEY_RE.test(k)) continue;
+    const ent=await env.AUTH.get(name,'arrayBuffer');
+    if (!ent) continue;
+    if (await env.AUTH.get('ph:'+k)) continue;
+    await env.AUTH.put('ph:'+k,ent,{metadata:{at:metadata?.at||now()}});
+    await env.AUTH.delete(name);
+    restored++; rows.push(k);
+  }
+  await audit(env,'photo_orphan_restore',[]);
+  return json({ok:true,restored,rows});
+}
+async function orphan(env,b) {
+  const confirm=b.confirm===true||b.act==='orphan_confirm';
+  if (b.act==='orphan_restore') return await orphanRestore(env,b);
+  if (!confirm) return await orphanPreview(env);
+  return await orphanConfirm(env,b);
 }
 async function getFbIdx(env) {
   const old=await get(env,FB_IDX,x=>Array.isArray(x)&&x.every(r=>plain(r)&&/^f[0-9a-z]{6,32}$/.test(r.k)));
@@ -466,6 +625,35 @@ async function saveFeedback(env,row,rec) {
 // ---- release ----
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const version=v=>typeof v==='string'&&/^\d{1,8}(\.\d{1,8}){1,3}$/.test(v);
+const APK_TRUSTED_ORIGINS=['https://xxmu-auth.pages.dev','https://xxmu-auth.yg-xxmu.workers.dev','https://xxmu-auth.yg-xxmu.workers.dev'];
+function urlOf(s){try{const u=new URL(String(s||''));return u.protocol==='https:'?u:null;}catch(e){return null;}}
+function trustedOrigin(env,s){
+  const u=urlOf(s); if(!u) return '';
+  const o=u.origin;
+  if (APK_TRUSTED_ORIGINS.includes(o)) return o;
+  for (const k of ['ADMIN_ORIGIN','APK_ORIGIN']) {
+    const v=urlOf(env[k]); if (v&&v.origin===o) return o;
+  }
+  return '';
+}
+// 服务端根据 sha256 生成规范下载地址，不信任客户端传来的任意地址。
+function canonicalApkUrl(env,sha256,hint){
+  const u=urlOf(hint);
+  const origin=u&&u.pathname==='/v1/apk'?u.origin:(trustedOrigin(env,hint)||APK_TRUSTED_ORIGINS[0]);
+  return origin+'/v1/apk?v='+String(sha256).slice(0,12);
+}
+function thresholdValid(m){
+  return !!m&&(m.code>0||(version(m.version)&&m.version!=='0.0.0'));
+}
+function normalizeMin(input){
+  requireThat(plain(input),400,'最低版本配置不合法');
+  requireThat(Object.keys(input).every(k=>k==='code'||k==='version'),400,'最低版本配置不合法');
+  const code=input.code, ver=input.version;
+  requireThat(Number.isSafeInteger(code)&&code>=0,400,'最低版本编号不合法');
+  requireThat(typeof ver==='string'&&(ver===''||version(ver)),400,'最低版本号不合法');
+  if (code===0) return {code:0,version:(ver===''||ver==='0.0.0')?'0.0.0':ver};
+  return {code,version:ver===''?'0.0.0':ver};
+}
 function isForcedUpdate(cfg,code,ver) {
   return cfg.enforceVer===true && (cmpVer(ver,cfg.min.version)<0 ||
     (cfg.min.code>0 && (code>0?code<cfg.min.code:!ver)));
@@ -474,8 +662,30 @@ const blockOld=(cfg,ver,code)=>isForcedUpdate(cfg,code,ver)?`请更新到 v${cfg
 async function getCfg(env) {
   const c=await get(env,'cfg')||{};
   for (const k of ['latest','min','release']) if (k in c) requireThat(plain(c[k]),503);
-  if (c.release) requireThat(sha(c.release.sha256),503);
-  if ('prevReleases' in c) requireThat(Array.isArray(c.prevReleases)&&c.prevReleases.every(x=>sha(x?.sha256)),503);
+  if (c.release) {
+    requireThat(sha(c.release.sha256),503);
+    if ('code' in c.release) requireThat(Number.isSafeInteger(c.release.code)&&c.release.code>=0,503);
+    if ('version' in c.release) requireThat(typeof c.release.version==='string',503);
+    if ('url' in c.release) requireThat(typeof c.release.url==='string',503);
+  }
+  if ('prevReleases' in c) requireThat(Array.isArray(c.prevReleases)&&c.prevReleases.every(x=>plain(x)&&sha(x.sha256)),503);
+  if ('enforceVer' in c) requireThat(typeof c.enforceVer==='boolean',503);
+  if ('requireGrant' in c) requireThat(typeof c.requireGrant==='boolean',503);
+  if ('maxDev' in c) requireThat(Number.isSafeInteger(c.maxDev)&&c.maxDev>=1&&c.maxDev<=10,503);
+  if ('updPolicy' in c) requireThat(typeof c.updPolicy==='string'&&['once','nag'].includes(c.updPolicy),503);
+  for (const k of ['qq','notice','noticeTitle']) if (k in c) requireThat(typeof c[k]==='string',503);
+  if ('noticeAt' in c) requireThat(Number.isSafeInteger(c.noticeAt)&&c.noticeAt>=0,503);
+  if ('rebindAt' in c) requireThat(Number.isSafeInteger(c.rebindAt)&&c.rebindAt>=0,503);
+  if ('min' in c) {
+    requireThat(Number.isSafeInteger(c.min.code)&&c.min.code>=0&&typeof c.min.version==='string'&&
+      (c.min.version===''||version(c.min.version)),503);
+  }
+  if ('latest' in c) {
+    const l=c.latest;
+    if ('code' in l) requireThat(Number.isSafeInteger(l.code)&&l.code>=0,503);
+    for (const k of ['version','url','notes','sha256']) if (k in l) requireThat(typeof l[k]==='string',503);
+    if ('size' in l) requireThat(Number.isSafeInteger(l.size)&&l.size>=0,503);
+  }
   return {...DEFAULT_CFG,...c,latest:{...DEFAULT_CFG.latest,...c.latest},min:{...DEFAULT_CFG.min,...c.min}};
 }
 async function active(env,c) {
@@ -502,13 +712,29 @@ async function packageBytes(env,r) {
 }
 async function handleApk(req,env) {
   const cfg=await getCfg(env), current=await active(env,cfg);
-  const v=new URL(req.url).searchParams.get('v')?.toLowerCase();
-  const pinned=/^(?:[a-f0-9]{12}|[a-f0-9]{64})$/.test(v);
-  const matches=pinned?[current,...cfg.prevReleases||[]].filter(r=>r?.sha256.startsWith(v)):[current];
+  const raw=new URL(req.url).searchParams.get('v');
+  // 不带 v：当前包的旧链接，保持兼容
+  if (raw===null) {
+    requireThat(current,404,'暂无可用安装包');
+    const produce=async()=>apkResponse(req,await packageBytes(env,current),current,false);
+    return produce();
+  }
+  const v=raw.trim().toLowerCase();
+  requireThat(v!==''&&/^[a-f0-9]+$/.test(v)&&[8,12,64].includes(v.length),404,'下载链接无效，请重新获取');
+  const list=[current,...cfg.prevReleases||[]].filter(Boolean);
+  // 8 位旧前缀：历史兼容，不报错；能唯一匹配就用它，否则仍给当前包（永不缓存）
+  if (v.length===8) {
+    const hits=list.filter(r=>r.sha256.startsWith(v));
+    const r=hits.length===1?hits[0]:current;
+    requireThat(r,404,'该版本暂不可用，请重新获取下载链接');
+    const produce=async()=>apkResponse(req,await packageBytes(env,r),r,false);
+    return produce();
+  }
+  const matches=list.filter(r=>r.sha256.startsWith(v));
   requireThat(matches.length===1&&matches[0],404,'该版本暂不可用，请重新获取下载链接');
   const r=matches[0];
-  const produce=async()=>apkResponse(req,await packageBytes(env,r),r,pinned);
-  return pinned&&!req.headers.has('range')?edgeCache(req,31536000,produce,{sha256:r.sha256}):produce();
+  const produce=async()=>apkResponse(req,await packageBytes(env,r),r,true);
+  return !req.headers.has('range')?edgeCache(req,31536000,produce,{sha256:r.sha256}):produce();
 }
 async function handleConfig(req,env) {
   const c=await getCfg(env), q=new URL(req.url).searchParams;
@@ -526,63 +752,118 @@ function validatePatch(target,patch,fields) {
   }
 }
 const text=v=>typeof v==='string', bool=v=>typeof v==='boolean';
+function cfgView(c,scope) {
+  if (!scope||scope==='all') return {...c,configuredMin:c.min};
+  return {latest:c.latest,min:c.min,configuredMin:c.min,enforceVer:c.enforceVer===true,
+    maxDev:maxDev(c),qq:c.qq,notice:c.notice,noticeTitle:c.noticeTitle,noticeAt:c.noticeAt,
+    updPolicy:c.updPolicy,requireGrant:c.requireGrant===true};
+}
 async function saveConfig(env,c) {
   if (c.enforceVer===true) {
+    requireThat(thresholdValid(c.min),400,'开启强制更新前请至少设置一个有效门槛');
     const r=await active(env,c);
-    requireThat(r&&r.url&&r.code>=c.min.code&&cmpVer(r.version,c.min.version)>=0,409,'最低版本不能高于可下载版本');
+    requireThat(r&&r.url&&r.code>=0&&version(r.version),409,'请先发布对应的安装包');
+    requireThat(r.code>=c.min.code&&cmpVer(r.version,c.min.version)>=0,409,'最低版本不能高于可下载版本');
+    const u=urlOf(r.url);
+    requireThat(u&&u.pathname==='/v1/apk'&&u.searchParams.get('v')===String(r.sha256).slice(0,12),409,'安装包下载地址异常，请重新发布');
     await packageBytes(env,r);
   }
   await put(env,'cfg',c);
 }
 async function handleSetCfg(req,env) {
-  const c=await getCfg(env),{latest,min,opId,...patch}=env.body;
+  const c=await getCfg(env),body=env.body||{};
+  const {latest,min,opId,...patch}=body;
+  void opId;
   if ((patch.notice!==undefined&&patch.notice!==c.notice)||(patch.noticeTitle!==undefined&&patch.noticeTitle!==c.noticeTitle)) {
     c.noticeAt=(patch.notice??c.notice)?now():0;
   }
   validatePatch(c,patch,{notice:text,noticeTitle:text,noticeAt:n=>n===0||positive(n),qq:text,
     maxDev:n=>positive(n)&&n<=10,enforceVer:bool,requireGrant:bool,updPolicy:s=>['once','nag'].includes(s)});
-  if (min!==undefined) validatePatch(c.min,min,{code:positive,version});
+  if (min!==undefined) {
+    requireThat(plain(min),400,'最低版本配置不合法');
+    requireThat(Object.keys(min).every(k=>k==='code'||k==='version'),400,'最低版本配置不合法');
+    const hasCode=Object.hasOwn(min,'code'), hasVer=Object.hasOwn(min,'version');
+    requireThat(hasCode||hasVer,400,'最低版本配置不合法');
+    // 只给 code 的局部补丁保持旧接口语义（沿用已存 version）；code:0 单独出现仍视为非法
+    if (hasCode&&!hasVer) requireThat(Number.isSafeInteger(min.code)&&min.code>0,400,'最低版本编号不合法');
+    if (!hasCode&&hasVer) requireThat(typeof min.version==='string',400,'最低版本号不合法');
+    const nm=normalizeMin({code:hasCode?min.code:c.min.code,version:hasVer?min.version:c.min.version});
+    // 旧管理台在关闭强更时会把 min 以 {code:0,version:'0.0.0'} 的哨兵整表回写；不要因此清掉已配置门槛
+    const sentinel=nm.code===0&&nm.version==='0.0.0';
+    if (!(sentinel&&c.enforceVer!==true)) c.min=nm;
+  }
+  if (c.enforceVer===true) requireThat(thresholdValid(c.min),400,'开启强制更新前请至少设置一个有效门槛');
   if (latest!==undefined) {
+    requireThat(plain(latest),400);
+    const allowed=['version','code','notes','size','sha256','url'];
+    requireThat(Object.keys(latest).every(k=>allowed.includes(k)),400);
+    const l={...latest};
+    if ('version' in l) requireThat(version(l.version),400,'版本号不合法');
+    if ('code' in l) requireThat(positive(l.code),400);
+    if ('notes' in l) requireThat(text(l.notes),400);
+    if ('size' in l) requireThat(positive(l.size),400);
+    if ('sha256' in l) requireThat(sha(l.sha256),400);
+    if ('url' in l) requireThat(text(l.url)&&(l.url===''||/^https:\/\/[^\s]+$/.test(l.url)),400,'下载地址不合法');
     const r=await active(env,c);
-    validatePatch(c.latest,latest,{version,code:positive,notes:text,size:positive,sha256:sha,url:v=>text(v)&&/^https:\/\/[^\s]+$/.test(v)});
-    requireThat(r&&['sha256','code','version','size'].every(k=>r[k]===c.latest[k]),409,'请先发布对应安装包');
+    const cand={...c.latest,...l};
+    requireThat(r&&['sha256','code','version','size'].every(k=>r[k]===cand[k]),409,'请先发布对应安装包');
+    if ('url' in l&&l.url!=='') {
+      const u=urlOf(l.url);
+      requireThat(u&&u.pathname==='/v1/apk',400,'下载地址必须是安装包接口');
+      const v=u.searchParams.get('v')||'';
+      requireThat(v&&cand.sha256&&cand.sha256.startsWith(v),400,'下载地址与安装包摘要不一致');
+    }
+    const canonical=canonicalApkUrl(env,cand.sha256,r.url);
+    c.latest={...c.latest,...l,url:canonical};
     if (c.release) c.release={...c.release,...c.latest};
   }
   await saveConfig(env,c);
-  await audit(env,'config',[]);
-  return json({ok:true,cfg:c});
+  let warning='';
+  try { await audit(env,'config',[]); } catch(e) { warning='审计记录写入失败'; }
+  return json({ok:true,cfg:cfgView(c,env.scope),...(warning?{warning}:{})});
 }
-async function publish(env,hash,notes) {
+async function publish(env,hash,notes,opts) {
+  const o=opts||{};
   requireThat(sha(hash)&&(notes===undefined||text(notes)));
   const c=await getCfg(env), old=await active(env,c);
+  if (o.currentSha!==undefined) requireThat((old?.sha256||'')===o.currentSha,409,'线上版本已变化，请刷新后重试');
   if (old&&!c.release) await packageBytes(env,old);
   const history=[old,...c.prevReleases||[]].filter(Boolean);
   const r=history.find(x=>x.sha256===hash)||await get(env,'apk:meta:'+hash);
-  requireThat(r&&r.sha256===hash&&version(r.version)&&positive(r.code),409);
+  requireThat(r&&r.sha256===hash&&version(r.version)&&positive(r.code),409,'找不到这个安装包');
   requireThat((await packageBytes(env,r)).byteLength===r.size,409);
-  c.release=c.latest={...r,notes:notes??r.notes??c.latest.notes,at:now()};
+  const rel={...r,notes:notes??r.notes??c.latest.notes,at:now(),url:canonicalApkUrl(env,hash,r.url)};
+  c.release=c.latest=rel;
   c.prevReleases=history.filter(x=>x.sha256!==hash).slice(0,3);
-  await saveConfig(env,c);
-  await audit(env,'publish',[]);
-  return c.release;
+  // 切换与历史在同一次 cfg 写入中提交
+  await put(env,'cfg',c);
+  let warning='';
+  try { await audit(env,o.act||'publish',[]); } catch(e) { warning='审计记录写入失败'; }
+  const result={ok:true,latest:rel,sha256:rel.sha256,version:rel.version,opId:o.opId||'',...(warning?{warning}:{})};
+  if (o.opId) { try { await put(env,'apk:op:'+o.opId,result,{expirationTtl:7*DAY}); } catch(e) {} }
+  return result;
 }
 async function handleUploadApk(req,env,url) {
   const q=url.searchParams,ver=q.get('ver'),code=Number(q.get('code'));
-  const base=q.get('base')||url.origin;
-  requireThat(version(ver)&&positive(code)&&/^https:\/\/[\w.-]+(:\d+)?\/?$/.test(base));
+  const baseRaw=q.get('base')||url.origin;
+  const bu=urlOf(baseRaw);
+  requireThat(version(ver)&&positive(code)&&bu&&(bu.pathname==='/'||bu.pathname==='')&&!bu.search,400,'上传参数不合法');
+  requireThat(bu.origin===url.origin||!!trustedOrigin(env,bu.origin),400,'上传地址必须是受信域名');
+  const base=bu.origin;
   const buf=await req.arrayBuffer(), head=new Uint8Array(buf);
-  requireThat(buf.byteLength>=1024&&head[0]===80&&head[1]===75);
+  requireThat(buf.byteLength>=1024&&head[0]===80&&head[1]===75,400,'这不是 APK 文件');
   const hash=await digest(buf), key='apk:meta:'+hash;
   let meta=await get(env,key);
   if (!meta) {
     meta={name:(q.get('name')||'app.apk').slice(0,80),version:ver,ver,code,sha256:hash,size:buf.byteLength,
-      url:new URL('/v1/apk?v='+hash.slice(0,12),base).href,at:now()};
+      url:base+'/v1/apk?v='+hash.slice(0,12),at:now()};
     await env.AUTH.put('apk:pkg:'+hash,buf);
     await put(env,key,meta);
   }
   requireThat(meta.version===ver&&meta.code===code,409);
   await audit(env,'upload',[]);
-  return json({ok:true,apk:meta,latest:q.get('publish')==='1'?await publish(env,hash):null});
+  const published=q.get('publish')==='1'?await publish(env,hash):null;
+  return json({ok:true,apk:meta,latest:published?published.latest:null});
 }
 async function handleApkDel(req,env) {
   const hash=env.body.sha256,c=await getCfg(env);
@@ -606,6 +887,13 @@ async function handleActivate(req, env) {
   const vcode = parseInt(b.vcode != null ? b.vcode : b.code || '0', 10) || 0;
   const blocked = blockOld(cfg, String(b.ver || ''), vcode);
   if (blocked) return json({ ok: false, reason: 'too_old', msg: blocked });
+  if (await env.AUTH.get('rev:' + id)) {
+    return json({
+      ok: false,
+      reason: 'revoked',
+      msg: '该学号已被管理员停用，请联系 ' + (cfg.qq ? 'QQ 群 ' + cfg.qq : '管理员'),
+    });
+  }
   if (await isAdminId(env, id)) {
     const ak = String(b.akey || '');
     const want = String(env.ADMIN_KEY || '');
@@ -613,16 +901,9 @@ async function handleActivate(req, env) {
       return json({ ok: false, reason: 'need_admin_key', msg: '这个学号是管理员账号，需要管理口令才能进入' });
     }
     const expA = now() + 30 * DAY;
-    const tkA = await makeTicket(env, id, fp, expA, 'admin');
+    const tkA = await makeTicket(env, id, fp, expA, 'admin', '');
     await env.AUTH.put('last:' + id, JSON.stringify({ at: now(), code:vcode, ver: b.ver || '', tag: b.tag || '' }), { expirationTtl: 60 * DAY });
     return json({ ok: true, ticket: tkA, exp: expA, role: 'admin', devCount: 1, maxDev: maxDev(cfg) });
-  }
-  if (await env.AUTH.get('rev:' + id)) {
-    return json({
-      ok: false,
-      reason: 'revoked',
-      msg: '该学号已被管理员停用，请联系 ' + (cfg.qq ? 'QQ 群 ' + cfg.qq : '管理员'),
-    });
   }
   if (cfg.requireGrant) {
     const lic = await env.AUTH.get('lic:' + id);
@@ -636,6 +917,7 @@ async function handleActivate(req, env) {
   }
   const bind = await bindDevice(env, id, fp, String(b.tag || ''), maxDev(cfg));
   if (!bind.ok) {
+    if (bind.retry) throw new Failure(503, '设备绑定状态暂时无法确认，请稍后重试');
     return json({
       ok: false,
       reason: 'device_limit',
@@ -646,7 +928,7 @@ async function handleActivate(req, env) {
   }
   // 票据精度为秒。批次开始当秒的旧票失效，新登录按批次边界签发。
   const exp = Math.max(now(), (await batch(env)).rebindAt || 0) + 30 * DAY;
-  const ticket = await makeTicket(env, id, fp, exp);
+  const ticket = await makeTicket(env, id, fp, exp, '', bind.gen);
   const lastStale = bind.isNew || bind.touched;
   if (lastStale) {
     await env.AUTH.put('last:' + id, JSON.stringify({ at: now(), code:vcode, ver: b.ver || '', tag: b.tag || '' }), { expirationTtl: 60 * DAY });
@@ -662,6 +944,15 @@ async function handleCheck(req, env) {
   const fp = String(b.fp || '').trim();
   if (!/^\d{6,20}$/.test(id)) return bad('学号格式不对');
   const cfg = await getCfg(env);
+  // 停用与版本策略先于管理员分支生效：被停用的管理员同样不能凭旧票进入
+  if (await env.AUTH.get('rev:' + id)) {
+    return json({ ok: false, reason: 'revoked', msg: '该学号已被管理员停用' });
+  }
+  const vcode2 = parseInt(b.vcode != null ? b.vcode : b.code || '0', 10) || 0;
+  const blocked = blockOld(cfg, String(b.ver || ''), vcode2);
+  if (blocked) {
+    return json({ ok: false, reason: 'bad_ticket', too_old: true, force:true, msg: blocked });
+  }
   if (await isAdminId(env, id)) {
     const t0 = await checkTicket(env, id, fp, b.ticket);
     if (!t0 || t0.role !== 'admin') {
@@ -670,20 +961,12 @@ async function handleCheck(req, env) {
     let tk = b.ticket, ex = t0.exp;
     if (t0.exp - now() < 20 * DAY) {
       ex = now() + 30 * DAY;
-      tk = await makeTicket(env, id, fp, ex, 'admin');
+      tk = await makeTicket(env, id, fp, ex, 'admin', '');
     }
     return json({ ok: true, ticket: tk, exp: ex, role: 'admin' });
   }
-  if (await env.AUTH.get('rev:' + id)) {
-    return json({ ok: false, reason: 'revoked', msg: '该学号已被管理员停用' });
-  }
   if (cfg.requireGrant && !(await env.AUTH.get('lic:' + id))) {
     return json({ ok: false, reason: 'not_granted', msg: '该学号未开通' });
-  }
-  const vcode2 = parseInt(b.vcode != null ? b.vcode : b.code || '0', 10) || 0;
-  const blocked = blockOld(cfg, String(b.ver || ''), vcode2);
-  if (blocked) {
-    return json({ ok: false, reason: 'bad_ticket', too_old: true, force:true, msg: blocked });
   }
   const t1 = await checkTicket(env, id, fp, b.ticket);
   if (!t1||t1.role) {
@@ -692,17 +975,28 @@ async function handleCheck(req, env) {
   if (rebindKicks((await batch(env)).rebindAt, t1.exp)) {
     return json({ ok: false, reason: 'bad_ticket', rebind: true, msg: '请重新登录一次教务网确认学号' });
   }
-  const exp0 = t1.exp;
-  if (!(await hasDevice(env, id, fp))) {
-    return json({ ok: false, reason: 'bad_ticket', msg: '这台设备已被解绑，请重新激活' });
+  const device = await getDevice(env, id, fp);
+  if (!device || !t1.dg || t1.dg !== device.gen) {
+    return json({ ok: false, reason: 'bad_ticket', msg: '这台设备已被解绑或重新登记，请重新激活' });
   }
+  const exp0 = t1.exp;
   let ticket = b.ticket, exp = exp0;
   if (exp0 - now() < 20 * DAY) {
     exp = now() + 30 * DAY;
-    ticket = await makeTicket(env, id, fp, exp);
+    ticket = await makeTicket(env, id, fp, exp, '', device.gen);
   }
   await put(env,'last:'+id,{at:now(),code:vcode2,ver:b.ver||'',tag:b.tag||''},{expirationTtl:60*DAY});
   return json({ ok: true, ticket, exp,force:false });
+}
+function isModernBatch(req,b) {
+  if (b&&(b.batchProtocol==='v2'||b.batch===true||b.paged===true||typeof b.batchId==='string')) return true;
+  if (b&&b.opId) return true;
+  if (req&&req.headers&&req.headers.get('idempotency-key')) return true;
+  return false;
+}
+function needUpgrade(total) {
+  return json({ok:false,needUpgrade:true,truncated:true,total:total,
+    msg:'待处理人数（'+total+'）超过旧版管理台单批上限，一次无法完整完成；请升级新版管理台后重试'});
 }
 async function handleVersionCheck(req, env) {
   const b = await req.json().catch(() => ({}));
@@ -730,11 +1024,18 @@ async function handleVersionCheck(req, env) {
     if ((minCode&&!code)||(minVer&&!ver)) unknown.push({id});
     if (isForcedUpdate({enforceVer:b.enforceVer??true,min:{version:minVer,code:minCode}},code,ver)) blocked.push({ id: id, ver: ver || '(太旧，没上报)', tag: info.tag || '', at: info.at || 0 });
   }
-  return json({
-    ok: true, minCode, minVersion: minVer,
-    checked, blocked, unknown, blockedSample:blocked,unknownCount:unknown.length,estimatedTotal:all.length,coverageComplete:all.length===checked&&!unknown.length,
+  const coverageComplete = all.length===checked&&!unknown.length;
+  const out={
+    minCode, minVersion: minVer,
+    checked, blocked, unknown, blockedSample:blocked,unknownCount:unknown.length,estimatedTotal:all.length,coverageComplete,
     truncated: all.length > use.length, total: all.length,
-  });
+  };
+  if (!coverageComplete && !isModernBatch(req,b)) {
+    return json({ok:false,needUpgrade:true,truncated:true,
+      msg:'预演只覆盖了部分名单（'+checked+'/'+all.length+'），旧版管理台无法区分抽样结果，请升级新版后重试',
+      ...out});
+  }
+  return json({ok:true,...out});
 }
 
 const devicePrefix=id=>'dev:'+id+':';
@@ -744,60 +1045,142 @@ async function getDevs(env,id) {
   if (old) {
     for (const d of old) {
       const deviceKey=await digest(d.fp),key=prefix+deviceKey;
-      if (!await get(env,key)) await put(env,key,{deviceKey,firstAt:(d.at||now())*1000,at:d.at,last:d.last,tag:d.tag});
+      if (!await get(env,key)) await put(env,key,{deviceKey,gen:crypto.randomUUID(),firstAt:(d.at||now())*1000,at:d.at,last:d.last,tag:d.tag});
     }
     await env.AUTH.delete('dev:'+id);
   }
   const rows=[];
   for (const {name} of await keys(env,prefix)) {
-    const d=await get(env,name);
-    requireThat(d&&sha(d.deviceKey)&&prefix+d.deviceKey===name&&positive(d.firstAt),503,'设备记录异常');
+    let d=await get(env,name);
+    requireThat(d&&sha(d.deviceKey)&&prefix+d.deviceKey===name&&Number.isSafeInteger(d.firstAt)&&d.firstAt>0,503,'设备记录异常');
+    if (typeof d.gen!=='string'||!d.gen) { d={...d,gen:crypto.randomUUID()}; await put(env,name,d); }
     rows.push(d);
   }
   return rows.sort((a,b)=>a.firstAt-b.firstAt||a.deviceKey.localeCompare(b.deviceKey));
 }
+// 直读单台设备记录（不依赖 list 的一致性）
+async function getDevice(env,id,fp) {
+  const deviceKey=await digest(fp), key=devicePrefix(id)+deviceKey;
+  let d=await get(env,key);
+  if (!d) return null;
+  requireThat(d&&d.deviceKey===deviceKey&&key===devicePrefix(id)+d.deviceKey,503,'设备记录异常');
+  if (typeof d.gen!=='string'||!d.gen) { d={...d,gen:crypto.randomUUID()}; await put(env,key,d); }
+  return d;
+}
 async function bindDevice(env,id,fp,tag,limit) {
   const deviceKey=await digest(fp),key=devicePrefix(id)+deviceKey;
-  let devs=await getDevs(env,id);
-  const active=devs.find(d=>d.deviceKey===deviceKey);
-  if (!active&&devs.length>=limit) return {ok:false,devs,limit};
-  const row=active||{deviceKey,firstAt:Date.now(),tie:crypto.randomUUID(),at:now()};
-  const touched=!active||now()-row.last>21600||!!tag&&tag!==row.tag;
-  if (touched) await put(env,key,{...row,last:now(),tag:cleanText(tag||row.tag,64)});
-  if (!active) {
-    devs=(await getDevs(env,id)).slice(0,limit);
-    if (!devs.some(d=>d.deviceKey===deviceKey)) {
-      await env.AUTH.delete(key);
-      return {ok:false,devs,limit};
-    }
+  // 已绑定同 fp：直读自身键，只要它存在就续票；不参与排名、不自删
+  const self=await getDevice(env,id,fp);
+  if (self) {
+    const touched=now()-(self.last||0)>21600||(!!tag&&tag!==self.tag);
+    let row=self;
+    if (touched) { row={...self,last:now(),tag:cleanText(tag||self.tag,64)}; await put(env,key,row); }
+    if (!await env.AUTH.get(key)) return {ok:false,retry:true,devs:[],limit};
+    const devs=await getDevs(env,id);
+    return {ok:true,devs:devs.length>limit?devs.slice(0,limit):devs,touched,isNew:false,gen:row.gen};
   }
-  return {ok:true,devs,touched,isNew:!active};
+  const before=await getDevs(env,id);
+  if (before.length>=limit) return {ok:false,devs:before,limit};
+  const maxFirst=before.reduce((m,d)=>Math.max(m,d.firstAt||0),0);
+  const firstAt=Math.max(Date.now(),maxFirst+1);
+  const row={deviceKey,gen:crypto.randomUUID(),firstAt,tie:crypto.randomUUID(),at:now(),last:now(),tag:cleanText(tag||'',64)};
+  await put(env,key,row);
+  // 写后直读确认自身键可见；读不到就返回可重试错误，绝不发无效票或删别人的键
+  const mine=await getDevice(env,id,fp);
+  if (!mine) return {ok:false,retry:true,devs:before,limit};
+  // 收敛：只允许删除本次请求自己刚写入的本设备键
+  const all=await getDevs(env,id);
+  if (all.length>limit) {
+    const sorted=all.slice().sort((a,b)=>a.firstAt-b.firstAt||a.deviceKey.localeCompare(b.deviceKey));
+    const rank=sorted.findIndex(d=>d.deviceKey===deviceKey);
+    if (rank<0) return {ok:false,retry:true,devs:before,limit};
+    if (rank>=limit) {
+      await env.AUTH.delete(key);
+      return {ok:false,devs:sorted.slice(0,limit),limit};
+    }
+    return {ok:true,devs:sorted.slice(0,limit),touched:true,isNew:true,gen:row.gen};
+  }
+  return {ok:true,devs:all,touched:true,isNew:true,gen:row.gen};
 }
-async function hasDevice(env,id,fp) {
-  const key=await digest(fp);
-  return (await getDevs(env,id)).some(d=>d.deviceKey===key);
+async function hasMatchingDevice(env,id,fp,dg) {
+  if (!dg) return false;
+  const d=await getDevice(env,id,fp);
+  return !!d&&d.gen===dg;
 }
 async function clearDevices(env,id) {
-  for (const d of await getDevs(env,id)) await env.AUTH.delete(devicePrefix(id)+d.deviceKey);
+  for (const d of await getDevs(env,id)) {
+    await env.AUTH.delete(devicePrefix(id)+d.deviceKey);
+    await put(env,'rev:'+d.deviceKey,{at:now()},{expirationTtl:30*DAY});
+  }
 }
 async function handleRevokeDevice(req,env) {
-  const {id,deviceKey}=env.body;
-  requireThat(validId(id)&&sha(deviceKey));
+  const b=env.body||{};
+  const {id}=b;
+  requireThat(validId(id));
   const devices=await getDevs(env,id);
-  requireThat(devices.some(d=>d.deviceKey===deviceKey),404);
+  let deviceKey=null;
+  if (b.deviceKey!==undefined) {
+    requireThat(sha(b.deviceKey),400,'设备标识不合法');
+    deviceKey=b.deviceKey;
+  } else {
+    // 旧管理台传 8 位短前缀；只在同一声号下唯一匹配时允许删除
+    const fp=String(b.fp||'').trim().toLowerCase();
+    requireThat(/^[0-9a-f]{8}$/.test(fp),400,'设备标识不合法');
+    const hits=devices.filter(d=>d.deviceKey.startsWith(fp));
+    requireThat(hits.length>0,404,'没有匹配的设备，请刷新设备列表');
+    requireThat(hits.length===1,409,'匹配到多台设备，请刷新设备列表后用完整设备标识解绑');
+    deviceKey=hits[0].deviceKey;
+  }
+  requireThat(devices.some(d=>d.deviceKey===deviceKey),404,'没有匹配的设备，请刷新设备列表');
   await env.AUTH.delete(devicePrefix(id)+deviceKey);
+  await put(env,'rev:'+deviceKey,{at:now()},{expirationTtl:30*DAY});
   await audit(env,'revoke-device',[id]);
-  return json({ok:true,count:devices.length-1});
+  const remain=devices.length-1;
+  return json({ok:true,count:remain,devCount:remain});
 }
 
 const saveUser=(env,row)=>put(env,'usr:'+row.id,row,{metadata:row});
+const MIG_BATCH=50;
+async function migrateRow(env,r) {
+  if (await get(env,'usr:'+r.id)) return;
+  const row={...r,id:r.id,source:'self'};
+  delete row.verified;
+  delete row.verifiedBy;
+  // 旧 v1.1.63 的 kb:1 标记不是真实学号，迁移时丢弃并保持待核对状态
+  if (!(typeof row.kb==='string'&&isKbId(row.kb))) delete row.kb;
+  await saveUser(env,row);
+}
 async function migrate(env) {
+  if (await env.AUTH.get('mig:done')) return;
   const old=await get(env,'idx',x=>Array.isArray(x)&&x.every(r=>plain(r)&&validId(r.id)));
-  if (!old) return;
-  for (const r of old) {
-    if (!await get(env,'usr:'+r.id)) await saveUser(env,{...r,source:'self'});
+  if (!old) { await put(env,'mig:done',{at:now(),count:0}); return; }
+  const total=old.length;
+  if (total<=MIG_BATCH) {
+    for (const r of old) await migrateRow(env,r);
+    await env.AUTH.delete('idx');
+    await put(env,'mig:done',{at:now(),count:total});
+    return;
   }
-  await env.AUTH.delete('idx');
+  // 大表按游标分批：每次请求最多处理一批，剩余交给后续请求或 admin/migrate-step
+  let cursor=parseInt(await env.AUTH.get('mig:cursor')||'0',10);
+  if (!Number.isSafeInteger(cursor)||cursor<0) cursor=0;
+  const end=Math.min(total,cursor+MIG_BATCH);
+  for (let i=cursor;i<end;i++) await migrateRow(env,old[i]);
+  cursor=end;
+  if (cursor>=total) {
+    await env.AUTH.delete('idx');
+    await put(env,'mig:done',{at:now(),count:total});
+  } else {
+    await put(env,'mig:cursor',cursor);
+  }
+}
+async function handleMigrateStep(env) {
+  await migrate(env);
+  if (await env.AUTH.get('mig:done')) return json({ok:true,done:true,cursor:null,remaining:0});
+  const old=await get(env,'idx',x=>Array.isArray(x)&&x.every(r=>plain(r)&&validId(r.id)));
+  if (!old) { await put(env,'mig:done',{at:now(),count:0}); return json({ok:true,done:true,cursor:null,remaining:0}); }
+  const cursor=parseInt(await env.AUTH.get('mig:cursor')||'0',10)||0;
+  return json({ok:true,done:false,cursor,remaining:Math.max(0,old.length-cursor),total:old.length});
 }
 async function getIdx(env) {
   await migrate(env);
@@ -817,47 +1200,67 @@ async function idxApply(env,adds,dels) {
     await saveUser(env,{at:now(),id,source:'admin',...old,note:cleanText(note,100)});
   }
 }
+function kbConfirmed(r) {
+  return r.verifiedBy==='admin'||(!r.verifiedBy&&r.source==='admin');
+}
 async function bindKbRow(env,id,kb,source) {
   await migrate(env);
   const old=await get(env,'usr:'+id);
   if (!old&&(await keys(env,'usr:')).length>=IDX_CAP) return {bound:false,capped:true};
-  if (source==='self'&&old&&old.source!=='self'&&old.kb) return {bound:old.kb===kb,changed:false};
-  const changed=old?.kb!==kb||old?.source!==source;
-  if (changed) await saveUser(env,{id,at:now(),note:'',...old,kb,kbAt:now(),source});
-  return {bound:true,changed};
+  const verified=!!old&&kbConfirmed(old);
+  // 普通自报/票据补报不能覆盖或降级管理员已确认的教务号
+  if (source!=='admin'&&verified) {
+    return old.kb===kb?{bound:true,changed:false,verifiedBy:'admin'}:{bound:false,changed:false,locked:true,verifiedBy:'admin'};
+  }
+  const next={id,at:now(),note:'',...old,kb,kbAt:now(),source,verified:source==='admin',verifiedBy:source};
+  const changed=old?.kb!==kb||old?.source!==source||old?.verified!==next.verified||old?.verifiedBy!==next.verifiedBy;
+  if (changed) await saveUser(env,next);
+  return {bound:true,changed,verifiedBy:next.verifiedBy};
 }
 async function handleKbBind(req,env) {
-  const {id,kb,fp,ticket}=env.body;
+  const {id,kb,fp,ticket}=env.body||{};
   requireThat(validId(id)&&text(kb)&&isKbId(kb));
+  const source=env.actor?'admin':'ticket';
   if (!env.actor) {
     const t=fp&&await checkTicket(env,id,fp,ticket);
     requireThat(t&&!t.role&&!rebindKicks((await batch(env)).rebindAt,t.exp)&&
-      !await env.AUTH.get('rev:'+id)&&await hasDevice(env,id,fp),403,'请先重新登录');
+      !await env.AUTH.get('rev:'+id)&&await hasMatchingDevice(env,id,fp,t.dg),403,'请先重新登录');
+    const cfg=await getCfg(env);
+    if (cfg.requireGrant&&!(await env.AUTH.get('lic:'+id))) requireThat(false,403,'该学号未开通');
   }
-  return json({ok:true,...await bindKbRow(env,id,kb,env.actor?'admin':'ticket')});
+  return json({ok:true,...await bindKbRow(env,id,kb,source)});
 }
 async function handleKbFix(req,env) {
   const r=await handleKbBind(req,env);
   await audit(env,'kbfix',[env.body.id]);
   return r;
 }
-async function handleList(env,url) {
+async function handleList(env,url,req) {
   const all=await getIdx(env),rev=await revokedSet(env),seen=new Set();
   const oddRows=[],rows=[];
   let confirmedCount=0,pendingCount=0,conflictCount=0;
   for (const r of all) {
-    const row={...r,revoked:rev.has(r.id)};
+    const ok=kbConfirmed(r);
+    const row={...r,revoked:rev.has(r.id),verified:ok};
     if (oddShape(r.id)) oddRows.push(row);
     if (r.kb&&seen.has(r.kb)) conflictCount++;
     if (r.kb) seen.add(r.kb);
-    if (!r.kb||!['ticket','admin'].includes(r.source)) pendingCount++; else confirmedCount++;
+    if (!r.kb||!ok) pendingCount++; else confirmedCount++;
     rows.push(row);
   }
   const start=Number(url.searchParams.get('cursor')),limit=Number(url.searchParams.get('limit')||100);
   requireThat(Number.isSafeInteger(start)&&start>=0&&positive(limit)&&limit<=500);
   const page=rows.slice(start,start+limit),hasMore=start+limit<rows.length;
+  const q=url.searchParams;
+  const modern=q.has('cursor')||q.has('limit')||q.get('batchProtocol')==='v2'||
+    (req&&req.headers&&!!req.headers.get('idempotency-key'));
+  if (!modern&&hasMore) {
+    return json({ok:false,needUpgrade:true,truncated:true,totalCount:rows.length,count:0,rows:[],
+      hasMore:true,cursor:null,confirmedCount,pendingCount,conflictCount,oddCount:oddRows.length,oddRows:[],
+      msg:'名单人数较多（共 '+rows.length+' 人），旧版管理台只显示第一页会误以为完成；请升级新版后使用分页查看'});
+  }
   return json({ok:true,rows:page,totalCount:rows.length,count:page.length,hasMore,cursor:hasMore?String(start+limit):null,
-    confirmedCount,pendingCount,conflictCount,oddCount:oddRows.length,oddRows:page.filter(r=>oddShape(r.id)),hidden:0,
+    truncated:hasMore,confirmedCount,pendingCount,conflictCount,oddCount:oddRows.length,oddRows:page.filter(r=>oddShape(r.id)),hidden:0,
     revokedCount:rows.filter(r=>r.revoked).length});
 }
 async function batch(env) {
@@ -867,11 +1270,23 @@ async function batch(env) {
   return m;
 }
 function cleared(row,batchId) {
-  const {kb,kbAt,...rest}=row;
+  const {kb,kbAt,verified,verifiedBy,...rest}=row;
   return {...rest,batchId};
 }
 async function handleRebindAll(req,env) {
   let m=await batch(env);
+  const modern=isModernBatch(req,env.body||{});
+  if (!modern) {
+    if (m.phase==='idle') {
+      const todo=(await getIdx(env)).filter(r=>r.kb).length;
+      if (todo>100) return needUpgrade(todo);
+    } else {
+      requireThat(m.phase==='applying',409,'已有重绑批次，请先撤销');
+      const {rows}=await get(env,m.backupKey);
+      const offset=(await keys(env,'rebind:apply:'+m.batchId+':')).length*100;
+      if (rows.length-offset>100) return needUpgrade(rows.length-offset);
+    }
+  }
   if (m.phase==='idle') {
     const batchId=crypto.randomUUID(),backupKey='rebind:backup:'+batchId;
     await put(env,backupKey,{rows:(await getIdx(env)).filter(r=>r.kb),previous:m.rebindAt});
@@ -899,9 +1314,10 @@ async function handleRebindUndo(req,env) {
   requireThat(m.backupKey&&m.phase!=='idle',409,'没有可撤销的批次');
   const {rows,previous}=await get(env,m.backupKey);
   const undo='rebind:undo:'+m.batchId;
-  if (!await env.AUTH.get(undo)) await env.AUTH.put(undo,'1');
   const pages=await keys(env,undo+':');
   const offset=pages.length*100;
+  if (!isModernBatch(req,env.body||{})&&rows.length-offset>100) return needUpgrade(rows.length-offset);
+  if (!await env.AUTH.get(undo)) await env.AUTH.put(undo,'1');
   let count=0;
   for (const r of rows.slice(offset,offset+100)) {
     if (JSON.stringify(await get(env,'usr:'+r.id))===JSON.stringify(cleared(r,m.batchId))) {
@@ -934,9 +1350,12 @@ async function handleAdmins(req, env) {
   if (!ids.length) return bad('没有合法学号');
 
   for (const id of ids) {
-    if (act === 'add') await env.AUTH.put('adm:' + id, '1');
-    else if (act === 'del') await removeAdmin(env, id);
-    else return bad('act 只能是 add / del / list');
+    if (act === 'add') {
+      await env.AUTH.put('adm:' + id, '1');
+      for (const scope of scopes) await env.AUTH.put('admEpoch:' + scope, crypto.randomUUID());
+    } else if (act === 'del') {
+      await removeAdmin(env, id);
+    } else return bad('act 只能是 add / del / list');
   }
   await audit(env, 'admin_' + act, ids, '');
   const s = await adminSet(env);
@@ -1023,7 +1442,7 @@ async function handleDevices(req, env) {
   if (!/^\d{6,20}$/.test(id)) return bad('学号格式不对');
   const list = await getDevs(env, id);
   return json({
-    ok: true, id: id, count: list.length,
+    ok: true, id: id, count: list.length, devCount: list.length,
     rows: list.map(d => ({ deviceKey: d.deviceKey, fp: d.deviceKey.slice(0,8), tag: d.tag || '', at: d.at, last: d.last })),
   });
 }
@@ -1036,27 +1455,48 @@ async function handleState(req, env) {
   const CAP = 10;
   const use = ids.slice(0, CAP);
   const rows = [];
+  let partial = false;
   for (const id of use) {
-    const lic = await env.AUTH.get('lic:' + id);
+    const licRaw = await env.AUTH.get('lic:' + id);
     const rev = await env.AUTH.get('rev:' + id);
     const devs = await getDevs(env, id);
-    let last = null;
-    try { last = JSON.parse(await env.AUTH.get('last:' + id) || 'null'); } catch (e) {}
-
-    let licAt = 0;
-    if (lic) { try { licAt = JSON.parse(lic).at || 0; } catch (e) { licAt = 0; } }
+    let lic=null, licUnknown=false;
+    if (licRaw!=null) {
+      try {
+        const x=JSON.parse(licRaw);
+        if (x&&Object.getPrototypeOf(x)===Object.prototype) lic=x;
+        else licUnknown=true;
+      } catch (e) { licUnknown=true; }
+    }
+    let last = null, lastUnknown=false;
+    const lastRaw = await env.AUTH.get('last:' + id);
+    if (lastRaw!=null) {
+      try {
+        const x=JSON.parse(lastRaw);
+        if (x&&Object.getPrototypeOf(x)===Object.prototype) last=x;
+        else lastUnknown=true;
+      } catch (e) { lastUnknown=true; }
+    }
+    const rowPartial=licUnknown||lastUnknown;
+    if (rowPartial) partial=true;
     rows.push({
       id: id,
-      granted: !!lic,
-      at: licAt,
+      // 坏记录不能当「已开通 / 未开通」：返回 null 并明确标记 unknown，界面需提示人工核对
+      granted: licUnknown ? null : !!lic,
+      licUnknown: licUnknown || undefined,
+      at: lic&&Number.isSafeInteger(lic.at) ? lic.at : 0,
       revoked: !!rev,
       devCount: devs.length,
       devices: devs.map(d => ({ deviceKey: d.deviceKey, fp: d.deviceKey.slice(0,8), tag: d.tag || '', at: d.at, last: d.last })),
       last: last && {at:last.at, code:last.code, ver:last.ver, tag:last.tag},
+      lastUnknown: lastUnknown || undefined,
+      unknown: rowPartial || undefined,
+      partial: rowPartial || undefined,
     });
   }
   return json({
     ok: true, rows: rows, maxDev: maxDev(await getCfg(env)),
+    partial: partial, unknownCount: rows.filter(r=>r.partial).length,
     truncated: ids.length > use.length, total: ids.length,
   });
 }
@@ -1192,23 +1632,26 @@ async function handlePhotoUpload(req, url, env) {
   const k = shortKey('p');
   const size = imageSize(bytes, kind);
 
+  // 顺序：实体 → 每图 metadata → 索引缓存；索引由 phmeta 可重建
   await env.AUTH.put('ph:' + k, buf, {metadata:{at:now()}});
-
-  let ok = false;
-  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
-    const fresh = await photoRows(env);
-    if (!fresh.some(x => x.k === k)) {
-      fresh.unshift({
-        k: k, at: now(), id: /^\d{6,20}$/.test(id) ? id : '',
-        cap: cap, w: size.w, h: size.h, st: 'p',
-      });
-      if (fresh.length > PHOTO_CAP) fresh.length = PHOTO_CAP;
-      await putPhotoIdx(env, fresh);
-    }
-    const back = await photoRows(env);
-    ok = back.some(x => x.k === k);
+  let row;
+  try {
+    row = await savePhotoMeta(env, {
+      k: k, at: now(), id: /^\d{6,20}$/.test(id) ? id : '',
+      cap: cap, w: size.w, h: size.h, st: 'p',
+    });
+    await updatePhotoIdx(env, rows => {
+      if (rows.some(x => x.k === k)) return rows;
+      return [...rows, row];
+    });
+  } catch (e) {
+    // 写索引失败就撤掉刚写的 entity/meta，避免留下无主实体
+    await env.AUTH.delete('phmeta:' + k).catch(()=>{});
+    await env.AUTH.delete('ph:' + k).catch(()=>{});
+    throw e;
   }
-  if (!ok) return bad('这张图传上去了但索引没写进去，请重试一次。');
+  const back = await photoRows(env);
+  if (!back.some(x => x.k === k)) return bad('这张图传上去了但索引没写进去，请重试一次。');
 
   return json({
     ok: true, k: k, pending: true,
@@ -1229,7 +1672,7 @@ async function handleAdminPhotoAct(req, env) {
   const b = await readJson(req, 4096);
   if (!b) return bad('请求体不是合法 JSON');
   const act = String(b.act || '');
-  if (b.act==='orphan') return orphan(env,b);
+  if (['orphan','orphan_preview','orphan_confirm','orphan_restore'].includes(b.act)) return orphan(env,b);
 
   const k = String(b.k || '').trim();
   if (!/^p[0-9a-z]{6,32}$/.test(k)) return bad('图片编号不对');
@@ -1237,25 +1680,34 @@ async function handleAdminPhotoAct(req, env) {
   const i = idx.findIndex(x => x.k === k);
   if (i < 0) return bad('没有这张图片');
 
+  const replacePhoto = async (row) => {
+    const saved = await savePhotoMeta(env, row);
+    await updatePhotoIdx(env, rows => {
+      const map = new Map(rows.map(r => [r.k, r]));
+      map.set(saved.k, saved);
+      return [...map.values()];
+    });
+  };
+
   if (act === 'ok') {
     idx[i].st = 'a';
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'no') {
 
     idx[i].st = 'x';
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'del') {
-    idx.splice(i, 1);
-    await putPhotoIdx(env, idx);
+    await updatePhotoIdx(env, rows => rows.filter(r => r.k !== k));
+    await env.AUTH.delete('phmeta:' + k);
     await env.AUTH.delete('ph:' + k);
   } else if (act === 'cap') {
     idx[i].cap = cleanText(b.cap || '', 60);
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'rot') {
 
     const r = Number(b.rot);
     idx[i].rot = (r === 90 || r === 180 || r === 270) ? r : 0;
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else {
     return bad('act 只能是 ok / no / del / cap / rot');
   }
@@ -1430,46 +1882,113 @@ async function handleAudit(env) {
   return json({ok:true,count:rows.length,rows});
 }
 const scopes=['review','release','all'];
+// 统一权限矩阵：方法 + 动作名 → 允许的 scope；all / 主口令不受限
+const SCOPE_ALLOW={
+  review:{GET:['photos','photo/raw','feedback'],POST:['photo','feedback','config']},
+  release:{GET:['releases'],POST:['publish','rollback','upload','apkdel','config','versioncheck']},
+};
+function scopeAllows(scope,method,name) {
+  if (scope==='all') return true;
+  const t=SCOPE_ALLOW[scope];
+  if (!t) return false;
+  return (t[method]||[]).includes(name);
+}
 const epoch=async(env,s)=>await env.AUTH.get('admEpoch:'+s)||'0';
 async function login(req,env) {
   const scope=env.body.scope||'review';
   requireThat(scopes.includes(scope));
-  const data={scope,exp:now()+7200,jti:crypto.randomUUID(),admEpoch:await epoch(env,scope)};
+  const jti=crypto.randomUUID();
+  const data={scope,exp:now()+7200,jti,admEpoch:await epoch(env,scope)};
   const body=btoa(JSON.stringify(data));
+  const token=body+'.'+await hmacHex(signKey(env),'session:'+body);
+  // 会话白名单：精确撤销单人会话用；25 小时 TTL 覆盖 2 小时有效期
+  await env.AUTH.put('admSess:'+jti,JSON.stringify({scope:scope,exp:data.exp}),{expirationTtl:25*3600});
+  env.actor='master';
   await audit(env,'login:'+scope);
-  return json({ok:true,...data,token:body+'.'+await hmacHex(signKey(env),'session:'+body)});
+  return json({ok:true,...data,token});
 }
 async function authenticate(req,env) {
-  if (isAdmin(req,env)) return {actor:'master',scope:'all'};
+  if (isAdmin(req,env)) return {actor:'master',scope:'all',jti:'',master:true};
   const m=/^Bearer ([\w+/=]{1,1024})\.([a-f0-9]{64})$/.exec(req.headers.get('authorization'));
   if (!m||!constEq(m[2],await hmacHex(signKey(env),'session:'+m[1]))) return null;
-  const d=parse(atob(m[1]),403);
-  if (d.exp<=now()||d.admEpoch!==await epoch(env,d.scope)) return null;
-  return {actor:d.scope+':'+d.jti.slice(0,8),scope:d.scope};
+  let d=null;
+  try { d=parse(atob(m[1]),403); } catch(e) { return null; }
+  if (!d||!scopes.includes(d.scope)||typeof d.jti!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(d.jti)) return null;
+  if (!Number.isFinite(d.exp)||d.exp<=now()) return null;
+  if (await env.AUTH.get('revokedJti:'+d.jti)) return null;
+  if (d.admEpoch!==await epoch(env,d.scope)) return null;
+  const raw=await env.AUTH.get('admSess:'+d.jti);
+  if (raw==null) return null;
+  let s=null;
+  try { s=parse(raw,403); } catch(e) { return null; }
+  if (!s||s.scope!==d.scope) return null;
+  return {actor:d.scope+':'+d.jti,scope:d.scope,jti:d.jti};
 }
 async function removeAdmin(env,id) {
   await env.AUTH.delete('adm:'+id);
   for (const scope of scopes) await env.AUTH.put('admEpoch:'+scope,crypto.randomUUID());
 }
+async function opRecord(env,op) {
+  if (!op) return null;
+  const raw=await env.AUTH.get('apk:op:'+op);
+  if (raw==null) return null;
+  try {
+    const d=JSON.parse(raw);
+    return d&&d.ok?d:null;
+  } catch(e) { return null; }
+}
 const adminRoutes=new Map(Object.entries({
   login,
   'revoke-session':async(req,env)=>{
-    const {scope}=env.body;
+    const b=env.body||{};
+    if (b.jti!==undefined) {
+      requireThat(typeof b.jti==='string'&&b.jti.length>=8&&b.jti.length<=128,400,'会话标识不合法');
+      const sessKey='admSess:'+b.jti;
+      const raw=await env.AUTH.get(sessKey);
+      let sk='';
+      if (raw!=null) { try { sk=parse(raw,403).scope||''; } catch(e) {} }
+      if (b.scope!==undefined) requireThat(sk===b.scope,404,'没有这个会话');
+      await env.AUTH.delete(sessKey);
+      await env.AUTH.put('revokedJti:'+b.jti,'1',{expirationTtl:25*3600});
+      await audit(env,'session-revoke:jti');
+      return json({ok:true,revoked:1,jti:b.jti});
+    }
+    const {scope}=b;
     requireThat(scopes.includes(scope));
     await env.AUTH.put('admEpoch:'+scope,crypto.randomUUID());
     await audit(env,'session-revoke:'+scope);
-    return json({ok:true});
+    return json({ok:true,revoked:'scope',scope});
   },
   releases:async(req,env)=>{
     const c=await getCfg(env);
     return json({ok:true,release:await active(env,c),prevReleases:c.prevReleases||[]});
   },
-  publish:async(req,env)=>json({ok:true,latest:await publish(env,env.body.sha256,env.body.notes)}),
+  publish:async(req,env)=>{
+    const op=env.opId;
+    const rec=await opRecord(env,op);
+    if (rec) {
+      requireThat(rec.sha256===env.body.sha256,409,'同一操作号对应了不同安装包');
+      return json(rec);
+    }
+    return json(await publish(env,env.body.sha256,env.body.notes,{opId:op,act:'publish'}));
+  },
   rollback:async(req,env)=>{
-    const history=(await getCfg(env)).prevReleases||[];
-    const hash=env.body.sha256||history[0]?.sha256;
-    requireThat(history.some(r=>r.sha256===hash),409,'没有可回滚的版本');
-    return json({ok:true,latest:await publish(env,hash)});
+    const c=await getCfg(env);
+    const history=c.prevReleases||[];
+    const target=env.body.targetSha||env.body.sha256||history[0]?.sha256;
+    const op=env.opId;
+    const rec=await opRecord(env,op);
+    if (rec) {
+      requireThat(rec.sha256===target,409,'同一操作号对应了不同回滚目标');
+      return json(rec);
+    }
+    requireThat(history.some(r=>r.sha256===target),409,'没有可回滚的版本');
+    const current=await active(env,c);
+    if (env.body.currentSha!==undefined) {
+      requireThat(current&&current.sha256===env.body.currentSha,409,'线上版本已变化，请刷新后重试');
+    }
+    return json(await publish(env,target,undefined,{opId:op,act:'rollback',
+      currentSha:current?current.sha256:''}));
   }
 }));
 
@@ -1489,6 +2008,18 @@ async function readLimited(req,max) {
   for (const chunk of chunks) {bytes.set(chunk,offset);offset+=chunk.byteLength;}
   return bytes;
 }
+async function readOnce(env,key,bodyHash) {
+  const raw=await env.AUTH.get(key);
+  if (raw==null) return null;
+  let d=null;
+  try { d=JSON.parse(raw); } catch(e) { throw new Failure(503,'去重记录异常，请稍后重试'); }
+  if (!d||typeof d!=='object') throw new Failure(503,'去重记录异常，请稍后重试');
+  if (Object.hasOwn(d,'r')&&Object.hasOwn(d,'d')) {
+    if (d.d!==bodyHash) throw new Failure(409,'同一个操作号不能用于不同的请求内容');
+    return d.r;
+  }
+  return d; // 旧格式（裸响应）
+}
 async function route(req,env,url,p,admin) {
   const name=p.slice(10), ip=clientIp(req);
   const dual=['/v1/photo','/v1/feedback','/v1/admin/feedback'].includes(p);
@@ -1501,12 +2032,24 @@ async function route(req,env,url,p,admin) {
   }
   requireThat(rlHit('all:'+ip,600,60000),429);
   if (admin||p==='/v1/kbbind') {
+    if (admin) {
+      // 缺失/弱配置与错误密钥走同一个失败桶，返回统一 500，不泄露内部细节
+      const okInvalid=rlHit('invalid:'+ip,30,600000);
+      if (serverKeyProblem(env,true)) {
+        requireThat(okInvalid,429);
+        throw new Failure(500,'服务端配置错误，请联系管理员');
+      }
+    } else if (serverKeyProblem(env,false)) {
+      throw new Failure(500,'服务端配置错误，请联系管理员');
+    }
     const auth=await authenticate(req,env);
     if (admin) {
       requireThat(rlHit((auth?'adm:':'invalid:')+ip,auth?300:30,600000),429);
       requireThat(auth,403,'管理员凭据无效');
+      requireThat(scopeAllows(auth.scope,req.method,name),403,'当前管理权限不能执行这个操作');
       if (['login','revoke-session','admins'].includes(name)) requireThat(auth.actor==='master',403);
-      if (auth.scope==='review') requireThat(['photos','photo','photo/raw','feedback','config'].includes(name),403);
+    } else if (auth&&auth.actor!=='master'&&auth.scope!=='all') {
+      throw new Failure(403,'当前管理权限不能执行这个操作');
     }
     Object.assign(env,auth);
   }
@@ -1520,6 +2063,7 @@ async function route(req,env,url,p,admin) {
   requireThat(plain(b));
   if (admin) {
     if (env.scope==='review'&&name==='config') requireThat(Object.keys(b).every(k=>['notice','noticeAt','noticeTitle','opId'].includes(k)),403);
+    if (env.scope==='release'&&name==='config') requireThat(Object.keys(b).every(k=>['latest','min','enforceVer','maxDev','qq','updPolicy','opId'].includes(k)),403);
     await getCfg(env);
   }
   const request=new Request(req.url,{method:'POST',headers:req.headers,body:bytes});
@@ -1528,18 +2072,49 @@ async function route(req,env,url,p,admin) {
     admin&&name.startsWith('rebind-')?'batch':null;
   const perform=()=>lock?serial(lock,run):run();
   const feedback=p==='/v1/feedback';
-  const id=admin&&name!=='login'?b.opId:feedback?(b.reqId||req.headers.get('idempotency-key')):null;
+  let id=null, idKind='';
+  if (admin&&name!=='login') {
+    idKind='admin';
+    id=(b&&b.opId!==undefined&&b.opId!==null&&b.opId!=='')?b.opId:req.headers.get('idempotency-key');
+  } else if (feedback) {
+    idKind='fb';
+    id=(b.reqId!==undefined&&b.reqId!==null&&b.reqId!=='')?b.reqId:req.headers.get('idempotency-key');
+  }
   if (!id) return perform();
-  requireThat(text(id)&&id.length<=128);
-  const hash=await digest(JSON.stringify([p,env.actor||b.fp,id]));
+  requireThat(text(id)&&id.length<=128,400,'操作号不合法');
+  const bodyHash=await digest(bytes);
+  let subject, legacyActor;
+  if (admin) {
+    if (env.actor==='master') subject='master:'+(await digest(String(env.ADMIN_KEY||''))).slice(0,16);
+    else subject=String(env.actor||'adm');
+    legacyActor=env.actor==='master'?'master':(env.jti?env.scope+':'+env.jti.slice(0,8):env.actor);
+  } else {
+    const fp=String((b&&b.fp)||'').trim();
+    subject=fp?'fp:'+(await digest(fp)).slice(0,16):'anon';
+    legacyActor=fp||undefined;
+  }
+  const parts=[p,req.method,subject,id];
+  // 匿名反馈没有稳定主体：把内容摘要并入键，避免不同人同 reqId 串到一起
+  if (feedback&&subject==='anon') parts.push(bodyHash);
+  const hash=await digest(JSON.stringify(parts));
   const key='once:'+hash;
+  const legacyHash=await digest(JSON.stringify([p,legacyActor,id]));
   return serial(key,async()=>{
-    const cached=await get(env,key);
+    const cached=await readOnce(env,key,bodyHash);
     if (cached) return json(cached);
+    if (legacyHash!==hash) {
+      const oldRaw=await env.AUTH.get('once:'+legacyHash);
+      if (oldRaw!=null) {
+        let old=null;
+        try { old=JSON.parse(oldRaw); } catch(e) {}
+        if (old&&old.ok) return json(old);
+      }
+    }
+    if (idKind==='admin') env.opId=id;
     if (feedback) env.feedbackKey='f'+hash.slice(0,24);
     const r=await perform();
-    const data=await r.clone().json();
-    if (data.ok) await put(env,key,data,{expirationTtl:DAY});
+    const data=await r.clone().json().catch(()=>null);
+    if (data&&data.ok) await put(env,key,{d:bodyHash,r:data},{expirationTtl:DAY});
     return r;
   });
 }
@@ -1581,6 +2156,7 @@ async function dispatch(req,env,url,p) {
         if (!rlHit('act:ip:' + clientIp(req), 200, 10 * 60 * 1000)) {
           return bad('请求太频繁，等几分钟再试。', 429);
         }
+        requireServerKeys(env,false);
         return await handleActivate(req, env);
       }
       if (p === '/v1/kbbind' && req.method === 'POST') {
@@ -1593,6 +2169,7 @@ async function dispatch(req,env,url,p) {
         if (!rlHit('chk:ip:' + clientIp(req), 200, 6 * 60 * 1000)) {
           return bad('请求太频繁，等几分钟再试。', 429);
         }
+        requireServerKeys(env,false);
         return await handleCheck(req, env);
       }
       if (p.startsWith('/v1/admin/')) {
@@ -1611,7 +2188,8 @@ async function dispatch(req,env,url,p) {
         if (p === '/v1/admin/upload') return await handleUploadApk(req, env, url);
         if (p === '/v1/admin/apkdel') return await handleApkDel(req, env);
         if (p === '/v1/admin/versioncheck') return await handleVersionCheck(req, env);
-        if (p === '/v1/admin/list') return await handleList(env,url);
+        if (p === '/v1/admin/migrate-step') return await handleMigrateStep(env);
+        if (p === '/v1/admin/list') return await handleList(env,url,req);
         if (p === '/v1/admin/kbfix' && req.method === 'POST') return await handleKbFix(req, env);
         if (p === '/v1/admin/rebind-all' && req.method === 'POST') return await handleRebindAll(req, env);
         if (p === '/v1/admin/rebind-undo' && req.method === 'POST') return await handleRebindUndo(req, env);
@@ -1631,17 +2209,8 @@ async function dispatch(req,env,url,p) {
         return json({ ok: true, name: 'xxmu-auth', ver: 2, ts: now() });
       }
       if (p === '/v1/_diag') {
-        if (!isAdmin(req, env)) return json({ ok: true, ver: 4 });
-        const raw = String(req.headers.get('x-xxmu-ip') || '');
-        const viaOk = req.headers.get('x-xxmu-via') === PROXY_TAG;
-        const ip = clientIp(req);
-        return json({
-          ok: true,
-          ver: 4,
-          viaProxy: viaOk,              // Pages 那一层带了标记头吗
-          ipForwarded: viaOk && raw.length > 0,  // 真实 IP 有没有到
-          ipLooksInternal: ip.indexOf('2a06:98c0') === 0, // 还是不是 Cloudflare 自己的地址
-        });
+        // 公开固定返回：不因任何管理员头变化，也不泄露内部配置
+        return json({ ok: true, ver: 4 });
       }
       return bad('没有这个接口', 404);
 }

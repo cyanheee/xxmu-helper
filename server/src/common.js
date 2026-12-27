@@ -120,6 +120,32 @@ async function codeFor(secret, id) {
 
 function now() { return Math.floor(Date.now() / 1000); }
 
+// 服务端密钥强度：存在、足够长、彼此不同、不是一眼能猜到的占位值。
+function weakKeyValue(v) {
+  const s = typeof v === 'string' ? v : '';
+  if (s.length < 16) return true;
+  if (new Set(s).size < 6) return true;           // 单字符重复 / 低熵串
+  const low = s.toLowerCase();
+  for (const w of ['changeme', 'change-me', 'placeholder', 'your-', 'example', 'password', 'default']) {
+    if (low.includes(w)) return true;
+  }
+  return false;
+}
+
+function serverKeyProblem(env, needSecret) {
+  if (weakKeyValue(env.ADMIN_KEY)) return 'ADMIN_KEY';
+  if (weakKeyValue(env.SIGN_KEY)) return 'SIGN_KEY';
+  if (constEq(String(env.ADMIN_KEY), String(env.SIGN_KEY))) return 'same';
+  if (needSecret && weakKeyValue(env.SECRET)) return 'SECRET';
+  return '';
+}
+
+function requireServerKeys(env, needSecret) {
+  if (serverKeyProblem(env, needSecret)) {
+    throw new Failure(500, '服务端配置错误，请联系管理员');
+  }
+}
+
 function signKey(env) {
   const k = env.SIGN_KEY;
   if (!k || String(k).length < 16) {
@@ -128,26 +154,32 @@ function signKey(env) {
   return k;
 }
 
-async function makeTicket(env, id, fp, exp, role) {
-
-  const body = role ? (id + '|' + fp + '|' + exp + '|' + role) : (id + '|' + fp + '|' + exp);
-  return exp + '.' + (await hmacHex(signKey(env), body));
+// 票据 v2：exp.<role>.<dg>.<hmac>。带设备代次 dg，设备解绑/重新登记后旧票失效。
+// 旧格式（exp.hmac，无 dg）在升级后一律失效，旧客户端重新激活即可换新票。
+async function makeTicket(env, id, fp, exp, role, dg) {
+  const r = role || 'u';
+  const g = dg || '-';
+  const sig = await hmacHex(signKey(env), 'v2|' + id + '|' + fp + '|' + exp + '|' + r + '|' + g);
+  return exp + '.' + r + '.' + g + '.' + sig;
 }
 
 async function checkTicket(env, id, fp, ticket) {
   const t = String(ticket || '');
-  const dot = t.indexOf('.');
-  if (dot <= 0) return null;
-  const exp = parseInt(t.slice(0, dot), 10);
+  const parts = t.split('.');
+  if (parts.length !== 4) return null;
+  const exp = parseInt(parts[0], 10);
   if (!exp || exp < now()) return null;
-  for (const role of ['', 'admin']) {
-    const want = await makeTicket(env, id, fp, exp, role);
-    if (want.length !== t.length) continue;
-    let d = 0;
-    for (let i = 0; i < t.length; i++) d |= t.charCodeAt(i) ^ want.charCodeAt(i);
-    if (d === 0) return { exp: exp, role: role };
-  }
-  return null;
+  const role = parts[1] === 'admin' ? 'admin' : parts[1] === 'u' ? '' : null;
+  if (role === null) return null;
+  const dg = parts[2] === '-' ? '' : parts[2];
+  if (dg && !/^[A-Za-z0-9_-]{1,64}$/.test(dg)) return null;
+  if (!/^[a-f0-9]{64}$/.test(parts[3])) return null;
+  const want = await makeTicket(env, id, fp, exp, role, dg);
+  if (want.length !== t.length) return null;
+  let d = 0;
+  for (let i = 0; i < t.length; i++) d |= t.charCodeAt(i) ^ want.charCodeAt(i);
+  if (d !== 0) return null;
+  return { exp: exp, role: role, dg: dg };
 }
 
 function maxDev(cfg) {

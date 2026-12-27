@@ -114,7 +114,7 @@ class Pipeline(unittest.TestCase):
         replace = bump_ver.replace
 
         def fail_second(path, text):
-            if path.name == 'index.html':
+            if path.name == 'package.json':
                 raise OSError('fixture')
             replace(path, text)
 

@@ -59,6 +59,7 @@ const CORS = {
  *      永远不会把旧包缓存住；老的无参数链接走原来的透传路径，行为不变。
  *   ② 官网静态首页/图片也缓存，但 TTL 短（首页 300s / 图片 1 天），
  *      管理员改官网后最迟 5 分钟生效，和 /v1/config 的 60 秒同理。
+ *      （_headers 与 HOME_TTL 保持一致，都是 300 秒。）
  *
  * 关于 Range：Cloudflare Cache API 的 put 只接受 200，直接存 206 会被拒。
  * 所以缓存键带 Range 值，把该段字节包成 status:200 存入、段范围记在
@@ -66,11 +67,11 @@ const CORS = {
  * 每个学生的 4 段切分固定（Http.java 按 total/4），键稳定可复用。
  */
 const APK_TTL = 31536000;   // 版本化 URL，内容变则 URL 变，可永久缓存
-const HOME_TTL = 86400;
+const HOME_TTL = 300;
 const IMG_TTL = 86400;
 /* v1.1.54: 换皮肤后边缘缓存里的旧首页与旧 SVG 会顶一天。
  * 缓存键里带上这个 BUILD 串，改一次 BUILD 就等于整批失效。 */
-const BUILD = 'v2.23.1-kfree';
+const BUILD = 'v2.24.0';
 
 async function cacheMatch(key) {
   try { return await caches.default.match(key); } catch (e) { return null; }
@@ -343,12 +344,21 @@ async function proxy(request, env, ctx) {
      * 免得把 404 / 502 / 旧包错误地固化一年。
      * 206 要包成 200 存（Cache API 不接受 206），段范围另存 x-apk-range。 */
     if (p==='/v1/apk'&&rvAll) out.set('cache-control','no-store');
-    if (versionedApk && r.status===206 && validSegment(r.headers,qv,rvAll) && !/no-store/i.test(r.headers.get('cache-control'))) {
-      // 先 clone 一份：arrayBuffer() 会消费 body，异常时还要能退回原响应。
-      const backup = r.clone();
+    /* P2-R3：版本化分片必须自洽。上游 206 但区间/实长/SHA 头对不上时返回
+     * 502 no-store，绝不把错段透传或缓存成一年。 */
+    if (versionedApk && r.status===206) {
+      const badUpstream = () => new Response(JSON.stringify({
+        ok: false, error: '安装包分片校验失败，请重试或下载整包校验',
+      }), { status: 502, headers: Object.assign({
+        'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, CORS) });
+      if (!validSegment(r.headers,qv,rvAll)) return badUpstream();
+      if (/no-store/i.test(r.headers.get('cache-control')||'')) {
+        return new Response(r.body, { status: r.status, headers: out });
+      }
+      const bytes = await r.arrayBuffer().catch(() => null);
+      const expectLen = Number(r.headers.get('content-length'));
+      if (!bytes || !Number.isFinite(expectLen) || bytes.byteLength !== expectLen) return badUpstream();
       try {
-        const bytes = await r.arrayBuffer();
-        if (bytes.byteLength!==Number(out.get('content-length'))) throw Error();
         const rv = String(request.headers.get('range') || '').trim();
         const ck = new Request(u.origin + u.pathname + '?v=' + qv + '&r=' + encodeURIComponent(rv),
           { method: 'GET' });
@@ -356,16 +366,16 @@ async function proxy(request, env, ctx) {
         copyHeaders(r, ['content-type', 'content-disposition', 'cache-control',
           'accept-ranges', 'etag', 'x-apk-sha256', 'x-apk-ver'], ch);
         ch.set('x-apk-length', String(bytes.byteLength));
-        if (r.status === 206) ch.set('x-apk-range', String(r.headers.get('content-range') || ''));
+        ch.set('x-apk-range', String(r.headers.get('content-range') || ''));
         ch.set('cache-control', 'public, max-age=' + APK_TTL + ', immutable');
         out.set('cache-control',ch.get('cache-control'));
-        await cacheStore(ck, new Response(bytes.slice(0), { status: 200, headers: ch }));
         out.set('x-pages-cache', 'miss');
-        return new Response(bytes, { status: r.status, headers: out });
+        // 缓存失败只影响命中率，不影响本次下载
+        await cacheStore(ck, new Response(bytes.slice(0), { status: 200, headers: ch }));
       } catch (e) {
-        // 读 body / 写缓存失败：仍要把原响应返回，不能因为缓存把下载搞坏。
-        return new Response(backup.body, { status: backup.status, headers: out });
+        out.set('cache-control', 'no-store');
       }
+      return new Response(bytes, { status: r.status, headers: out });
     }
 
     return new Response(r.body, { status: r.status, headers: out });

@@ -11,9 +11,12 @@ async function handleAdmins(req, env) {
   if (!ids.length) return bad('没有合法学号');
 
   for (const id of ids) {
-    if (act === 'add') await env.AUTH.put('adm:' + id, '1');
-    else if (act === 'del') await removeAdmin(env, id);
-    else return bad('act 只能是 add / del / list');
+    if (act === 'add') {
+      await env.AUTH.put('adm:' + id, '1');
+      for (const scope of scopes) await env.AUTH.put('admEpoch:' + scope, crypto.randomUUID());
+    } else if (act === 'del') {
+      await removeAdmin(env, id);
+    } else return bad('act 只能是 add / del / list');
   }
   await audit(env, 'admin_' + act, ids, '');
   const s = await adminSet(env);
@@ -100,7 +103,7 @@ async function handleDevices(req, env) {
   if (!/^\d{6,20}$/.test(id)) return bad('学号格式不对');
   const list = await getDevs(env, id);
   return json({
-    ok: true, id: id, count: list.length,
+    ok: true, id: id, count: list.length, devCount: list.length,
     rows: list.map(d => ({ deviceKey: d.deviceKey, fp: d.deviceKey.slice(0,8), tag: d.tag || '', at: d.at, last: d.last })),
   });
 }
@@ -113,27 +116,48 @@ async function handleState(req, env) {
   const CAP = 10;
   const use = ids.slice(0, CAP);
   const rows = [];
+  let partial = false;
   for (const id of use) {
-    const lic = await env.AUTH.get('lic:' + id);
+    const licRaw = await env.AUTH.get('lic:' + id);
     const rev = await env.AUTH.get('rev:' + id);
     const devs = await getDevs(env, id);
-    let last = null;
-    try { last = JSON.parse(await env.AUTH.get('last:' + id) || 'null'); } catch (e) {}
-
-    let licAt = 0;
-    if (lic) { try { licAt = JSON.parse(lic).at || 0; } catch (e) { licAt = 0; } }
+    let lic=null, licUnknown=false;
+    if (licRaw!=null) {
+      try {
+        const x=JSON.parse(licRaw);
+        if (x&&Object.getPrototypeOf(x)===Object.prototype) lic=x;
+        else licUnknown=true;
+      } catch (e) { licUnknown=true; }
+    }
+    let last = null, lastUnknown=false;
+    const lastRaw = await env.AUTH.get('last:' + id);
+    if (lastRaw!=null) {
+      try {
+        const x=JSON.parse(lastRaw);
+        if (x&&Object.getPrototypeOf(x)===Object.prototype) last=x;
+        else lastUnknown=true;
+      } catch (e) { lastUnknown=true; }
+    }
+    const rowPartial=licUnknown||lastUnknown;
+    if (rowPartial) partial=true;
     rows.push({
       id: id,
-      granted: !!lic,
-      at: licAt,
+      // 坏记录不能当「已开通 / 未开通」：返回 null 并明确标记 unknown，界面需提示人工核对
+      granted: licUnknown ? null : !!lic,
+      licUnknown: licUnknown || undefined,
+      at: lic&&Number.isSafeInteger(lic.at) ? lic.at : 0,
       revoked: !!rev,
       devCount: devs.length,
       devices: devs.map(d => ({ deviceKey: d.deviceKey, fp: d.deviceKey.slice(0,8), tag: d.tag || '', at: d.at, last: d.last })),
       last: last && {at:last.at, code:last.code, ver:last.ver, tag:last.tag},
+      lastUnknown: lastUnknown || undefined,
+      unknown: rowPartial || undefined,
+      partial: rowPartial || undefined,
     });
   }
   return json({
     ok: true, rows: rows, maxDev: maxDev(await getCfg(env)),
+    partial: partial, unknownCount: rows.filter(r=>r.partial).length,
     truncated: ids.length > use.length, total: ids.length,
   });
 }

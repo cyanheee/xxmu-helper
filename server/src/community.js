@@ -119,23 +119,26 @@ async function handlePhotoUpload(req, url, env) {
   const k = shortKey('p');
   const size = imageSize(bytes, kind);
 
+  // 顺序：实体 → 每图 metadata → 索引缓存；索引由 phmeta 可重建
   await env.AUTH.put('ph:' + k, buf, {metadata:{at:now()}});
-
-  let ok = false;
-  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
-    const fresh = await photoRows(env);
-    if (!fresh.some(x => x.k === k)) {
-      fresh.unshift({
-        k: k, at: now(), id: /^\d{6,20}$/.test(id) ? id : '',
-        cap: cap, w: size.w, h: size.h, st: 'p',
-      });
-      if (fresh.length > PHOTO_CAP) fresh.length = PHOTO_CAP;
-      await putPhotoIdx(env, fresh);
-    }
-    const back = await photoRows(env);
-    ok = back.some(x => x.k === k);
+  let row;
+  try {
+    row = await savePhotoMeta(env, {
+      k: k, at: now(), id: /^\d{6,20}$/.test(id) ? id : '',
+      cap: cap, w: size.w, h: size.h, st: 'p',
+    });
+    await updatePhotoIdx(env, rows => {
+      if (rows.some(x => x.k === k)) return rows;
+      return [...rows, row];
+    });
+  } catch (e) {
+    // 写索引失败就撤掉刚写的 entity/meta，避免留下无主实体
+    await env.AUTH.delete('phmeta:' + k).catch(()=>{});
+    await env.AUTH.delete('ph:' + k).catch(()=>{});
+    throw e;
   }
-  if (!ok) return bad('这张图传上去了但索引没写进去，请重试一次。');
+  const back = await photoRows(env);
+  if (!back.some(x => x.k === k)) return bad('这张图传上去了但索引没写进去，请重试一次。');
 
   return json({
     ok: true, k: k, pending: true,
@@ -156,7 +159,7 @@ async function handleAdminPhotoAct(req, env) {
   const b = await readJson(req, 4096);
   if (!b) return bad('请求体不是合法 JSON');
   const act = String(b.act || '');
-  if (b.act==='orphan') return orphan(env,b);
+  if (['orphan','orphan_preview','orphan_confirm','orphan_restore'].includes(b.act)) return orphan(env,b);
 
   const k = String(b.k || '').trim();
   if (!/^p[0-9a-z]{6,32}$/.test(k)) return bad('图片编号不对');
@@ -164,25 +167,34 @@ async function handleAdminPhotoAct(req, env) {
   const i = idx.findIndex(x => x.k === k);
   if (i < 0) return bad('没有这张图片');
 
+  const replacePhoto = async (row) => {
+    const saved = await savePhotoMeta(env, row);
+    await updatePhotoIdx(env, rows => {
+      const map = new Map(rows.map(r => [r.k, r]));
+      map.set(saved.k, saved);
+      return [...map.values()];
+    });
+  };
+
   if (act === 'ok') {
     idx[i].st = 'a';
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'no') {
 
     idx[i].st = 'x';
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'del') {
-    idx.splice(i, 1);
-    await putPhotoIdx(env, idx);
+    await updatePhotoIdx(env, rows => rows.filter(r => r.k !== k));
+    await env.AUTH.delete('phmeta:' + k);
     await env.AUTH.delete('ph:' + k);
   } else if (act === 'cap') {
     idx[i].cap = cleanText(b.cap || '', 60);
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else if (act === 'rot') {
 
     const r = Number(b.rot);
     idx[i].rot = (r === 90 || r === 180 || r === 270) ? r : 0;
-    await putPhotoIdx(env, idx);
+    await replacePhoto(idx[i]);
   } else {
     return bad('act 只能是 ok / no / del / cap / rot');
   }
