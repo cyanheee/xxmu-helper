@@ -61,12 +61,12 @@ export function initAboutView(ctx){
         if(!agree.checked)return toast('请先确认已了解数据不可恢复');
         const includeExternal=external.checked;
         if(!await ask('最后确认：永久清空？',summary+(includeExternal?'同时删除外部导入文件。':'保留外部导入文件。'),true)||!h.isCurrent()||pending)return;
-        const r=check(await auth.wipeAllData({confirm:true,includeExternal}));
-        if(!r.result?.pending||!r.result.requestId)return toast('未能开始清理，请更新应用后重试');
-        pending=r.result.requestId;progress.textContent='正在清理…';p.replaceChildren();line(p,'正在清理…');
-        ctx.bus.emit('campus:wiping');
-        ctx.bus.emit('campus:wipe-start',pending);
         pendingSheet=h;
+        Promise.resolve(auth.wipeAllData({confirm:true,includeExternal})).then(r=>{
+          const res=r&&r.result&&typeof r.result==='object'?r.result:r;
+          if(res&&typeof res.ok==='boolean'&&res.requestId){ if(!pending)pending=res.requestId; finish(res); }
+          else if(r&&r.timeout){ pending=null; progress.textContent='清理超时，请核对后再试'; toast(progress.textContent); }
+        }).catch(()=>{ pending=null; toast('清理请求失败，请重试'); });
       },'btn campus-danger');
     });
   }
@@ -103,7 +103,7 @@ export function initAboutView(ctx){
       if(await ask('退出本软件账号？','清除登录票据/会话与管理临时口令；保留你的待办、专注记录、成绩与课表指令。')){check(await auth.signOut());refresh();}
     });
     button(extra,'清空本机全部数据（交给别人/彻底重置）',wipe,'btn campus-danger');
-    progress=line(extra,'');listen('native:wipe-result',finish);listen('auth:changed',refresh);refresh();
+    progress=line(extra,'');listen('native:wipe-start',d=>{const id=d&&d.requestId;if(!id||pending)return;pending=id;progress.textContent='正在清理…';ctx.bus.emit('campus:wiping');ctx.bus.emit('campus:wipe-start',pending);if(pendingSheet&&pendingSheet.isCurrent()){const b=pendingSheet.bodyEl||$('sheet');if(b){b.replaceChildren();line(b,'正在清理…');}}});listen('native:wipe-result',finish);listen('auth:changed',refresh);refresh();
   }
   return life(setup,refresh);
 }

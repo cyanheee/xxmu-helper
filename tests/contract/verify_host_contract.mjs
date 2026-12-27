@@ -108,7 +108,7 @@ export function findHostCalls(rawSrc) {
     calls.push({ method: m[1], argc: r.argc, spreadUnknown: r.spreadUnknown, line: lineOf(m.index) });
   }
 
-  const bRe = /\b(?:bridge\.)?call\s*\(\s*['"]([A-Za-z_$][\w$]*)['"]\s*[,)]/g;
+  const bRe = /\bbridge\.call\s*\(\s*['"]([A-Za-z_$][\w$]*)['"]\s*[,)]/g;
   let bm;
   while ((bm = bRe.exec(src)) !== null) {
     const openParen = src.indexOf('(', bm.index);

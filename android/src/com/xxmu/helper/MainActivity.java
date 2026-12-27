@@ -1567,7 +1567,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     String out;
                     try {
-                        out = KdExpress.query(num, comCode, "");
+                        out = KdExpress.query(num, comCode, phone != null && phone.matches("1[3-9][0-9]{9}") ? phone : "");
                     } catch (Throwable e) {
                         out = "{\"ok\":false,\"why\":\"查询出错：" + e.getClass().getSimpleName() + "\"}";
                     }
