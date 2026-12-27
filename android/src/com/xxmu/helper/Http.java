@@ -39,7 +39,9 @@ final class Http {
     static final int MAX_REDIRECTS = 5;
     public interface CookieProvider { String cookiesFor(String targetUrl); }
     interface CookieSource { String cookieFor(String url); }
+    static final class ResponseTooLarge extends java.io.IOException {}
     static final class Call {
+        final long submitted = System.nanoTime();
         volatile boolean cancelled;
         private final java.util.Set<HttpURLConnection> active = java.util.Collections.newSetFromMap(
                 new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
@@ -79,8 +81,9 @@ final class Http {
 
     static String request(String url, String method, String body, String type, String ref,
                           String headers, CookieProvider cookies, int overallTimeoutMs, Call call) {
-        long deadline = System.nanoTime() + overallTimeoutMs * 1000000L;
+        long deadline = call.submitted + overallTimeoutMs * 1000000L;
         try {
+            remaining(deadline);
             for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
                 if (OriginPolicy.origin(url).isEmpty()) return "ERR:InvalidUrl";
                 if (call.cancelled) return "ERR:Cancelled";
@@ -662,7 +665,7 @@ final class Http {
             int n;
             while ((n = in.read(buf)) > 0) {
                 remaining(deadline);
-                if (bo.size() + n > 16 * 1024 * 1024) throw new java.io.IOException("响应过大");
+                if (bo.size() + n > 16 * 1024 * 1024) throw new ResponseTooLarge();
                 bo.write(buf, 0, n);
             }
             remaining(deadline);

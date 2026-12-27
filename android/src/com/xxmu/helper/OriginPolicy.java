@@ -31,9 +31,16 @@ final class OriginPolicy {
         return domain(url, "hamu.edu.cn") || domain(url, "xxmu.edu.cn");
     }
 
+    static boolean isAllowedExternalSubresource(String url, String method) {
+        if (!"GET".equals(method) || !origin(url).startsWith("https://")) return false;
+        String path = URI.create(url).getPath().toLowerCase(Locale.ROOT);
+        return path.equals("/v1/photo") || path.matches(".*\\.(png|jpe?g|gif|webp|ico|woff2?|ttf|mp3|mp4|webm)");
+    }
+
     static String business(String url) {
         String o = origin(url);
         if (!o.startsWith("https://") || URI.create(o).getPort() != -1) return "";
+        if (o.equals("https://m.pinduoduo.net")) return "pinduoduo.com";
         if (isSchoolDomain(o)) return "school";
         for (String root : new String[]{"chaoxing.com", "chaoxing.cn", "qiekj.com", "kuaidi100.com",
                 "pinduoduo.com", "yangkeduo.com", "cainiao.com", "taobao.com", "jd.com", "yuketang.cn", "xiqueer.com", "zhihuishu.com"}) {

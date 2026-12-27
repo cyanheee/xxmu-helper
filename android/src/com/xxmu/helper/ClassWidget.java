@@ -176,13 +176,26 @@ public class ClassWidget extends AppWidgetProvider {
                     c.optInt("day", 0), toInts(c.optJSONArray("weeks")),
                     toInts(c.optJSONArray("periods")));
             course.teacher = c.optString("teacher");
-            course.ref = c.optString("courseRef", c.optString("id"));
+            course.ref = WidgetOps.text((java.util.Map<?,?>)unpack(c),"courseRef","courseId","id","name");
             all.add(course);
         }
         String issue = "";
-        for (List<String> op : readOps(pref(p, "xxmu_kb_ops", ""), s, totalWeeks)) {
-            try { all = WidgetOps.apply(all, Collections.singletonList(op)); }
-            catch (IllegalArgumentException invalid) { issue = invalid.getMessage(); }
+        String owner=pref(p,"xxmu_user","").trim();
+        String term=d.optString("termId",d.optString("term",pref(p,"xxmu_term","")));
+        String ops=pref(p,"xxmu_kb_ops","[]").trim();
+        try {
+            Object stored=unpack(ops.startsWith("{")?new JSONObject(ops):new JSONArray(ops.isEmpty()?"[]":ops));
+            synchronized (WidgetOps.class) {
+                android.content.SharedPreferences prefs=ctx.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+                String key="widget_legacy_ops_scope";
+                String bound=prefs.getString(key,"");
+                String scope=WidgetOps.bindLegacy(stored,owner,term,d.optString("user","").trim(),bound);
+                if (!scope.equals(bound) && !prefs.edit().putString(key,scope).commit()) throw new java.io.IOException();
+            }
+            all=WidgetOps.apply(all,stored,owner,term,start,totalWeeks);
+        } catch(Exception invalid){
+            all=WidgetOps.apply(all,null);
+            issue="改课指令无效，显示原课表";
         }
         if (!issue.isEmpty()) updated = " · " + issue;
 
@@ -217,7 +230,7 @@ public class ClassWidget extends AppWidgetProvider {
                 if (i >= show0.size()) { v.setTextViewText(ROW_IDS[i], ""); continue; }
                 WidgetDue.Item it = show0.get(i);
                 v.setTextViewText(ROW_IDS[i], WidgetDue.line(it, now0));
-                v.setTextColor(ROW_IDS[i], WidgetDue.colorOf(it.dueTs, now0));
+                v.setTextColor(ROW_IDS[i], WidgetDue.colorOf(WidgetDue.urgent(it,now0), now0));
             }
             return;
         }
@@ -259,7 +272,7 @@ public class ClassWidget extends AppWidgetProvider {
                 WidgetDue.Item it = dueShow.get(k);
                 long nowD = System.currentTimeMillis() / 1000L;
                 v.setTextViewText(ROW_IDS[i], WidgetDue.line(it, nowD));
-                v.setTextColor(ROW_IDS[i], WidgetDue.colorOf(it.dueTs, nowD));
+                v.setTextColor(ROW_IDS[i], WidgetDue.colorOf(WidgetDue.urgent(it,nowD), nowD));
                 continue;
             }
             Row r = rows.get(i);
@@ -338,78 +351,20 @@ public class ClassWidget extends AppWidgetProvider {
         return r;
     }
 
-    /** 读 xxmu_kb_ops（App 写的是 JSON 字符串），转成 WidgetOps 认的扁平 key/value 列表。
-     *  读坏 / 空 → 空列表 = 不叠加，绝不让一条坏指令把整张课表清空。 */
-    private static List<List<String>> readOps(String opsRaw, long start, int totalWeeks) {
-        List<List<String>> out = new ArrayList<>();
-        if (opsRaw == null || opsRaw.length() < 2) return out;
-        try {
-            JSONObject wrapper = opsRaw.trim().startsWith("{") ? new JSONObject(opsRaw) : null;
-            JSONArray ops = wrapper == null ? new JSONArray(opsRaw) : wrapper.getJSONArray("ops");
-            for (int i = 0; i < ops.length(); i++) {
-                JSONObject op = ops.optJSONObject(i);
-                if (op == null) continue;
-                List<String> kv = new ArrayList<>();
-                putNum(kv, "v", op.optInt("v", wrapper == null ? 1 : wrapper.optInt("v", 1)));
-                putNum(kv, "totalWeeks", totalWeeks);
-                String type = op.optString("type", op.optString("op"));
-                put(kv, "type", type);
-                JSONObject match = op.optJSONObject("match");
-                if (match != null) {
-                    put(kv, "name", match.optString("name", op.optString("name")));
-                    put(kv, "room", match.optString("room"));
-                    put(kv, "teacher", match.optString("teacher"));
-                }
-                put(kv, "courseRef", op.optString("courseRef"));
-                put(kv, "teacher", op.optString("teacher"));
-                if ("holiday".equals(type) && op.has("date")) {
-                    long date = parseDay(op.optString("date"));
-                    if (date < start) continue;
-                    putNum(kv, "weeks", WidgetClock.week((date - start) / 86400000L));
-                    Calendar cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
-                    cal.setTimeInMillis(date);
-                    putNum(kv, "day", (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 + 1);
-                }
-                put(kv, "name", op.optString("name", ""));
-                putNum(kv, "day", op.optInt("day", 0));
-                put(kv, "weeks", joinInts(op.optJSONArray("weeks")));
-                put(kv, "periods", joinInts(op.optJSONArray("periods")));
-                put(kv, "room", op.optString("room", ""));
-                JSONObject from = op.optJSONObject("from");
-                if (from != null) {
-                    putNum(kv, "from.day", from.optInt("day", 0));
-                    if (from.has("weeks")) put(kv, "from.weeks", joinInts(from.optJSONArray("weeks")));
-                    if (from.has("periods")) put(kv, "from.periods", joinInts(from.optJSONArray("periods")));
-                }
-                JSONObject to = op.optJSONObject("to");
-                if (to != null) {
-                    putNum(kv, "to.day", to.optInt("day", 0));
-                    put(kv, "to.weeks", joinInts(to.optJSONArray("weeks")));
-                    put(kv, "to.periods", joinInts(to.optJSONArray("periods")));
-                    put(kv, "to.room", to.optString("room", ""));
-                }
-                out.add(kv);
-            }
-        } catch (Throwable ignored) { }
-        return out;
-    }
-
-    private static void put(List<String> kv, String k, String v) {
-        kv.add(k); kv.add(v == null ? "" : v);
-    }
-    private static void putNum(List<String> kv, String k, int v) {
-        kv.add(k); kv.add(v > 0 ? Integer.toString(v) : "");
-    }
-    private static String joinInts(JSONArray a) {
-        if (a == null || a.length() == 0) return "";
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < a.length(); i++) {
-            int v = a.optInt(i, 0);
-            if (v <= 0) continue;
-            if (b.length() > 0) b.append(',');
-            b.append(v);
+    static Object unpack(Object obj) throws Exception {
+        if(obj instanceof JSONObject){
+            JSONObject o=(JSONObject)obj;
+            java.util.Map<String,Object> map=new java.util.HashMap<>();
+            java.util.Iterator<String> keys=o.keys();
+            while(keys.hasNext()){ String key=keys.next(); map.put(key,unpack(o.get(key))); }
+            return map;
         }
-        return b.toString();
+        if(obj instanceof JSONArray){
+            JSONArray a=(JSONArray)obj; List<Object> list=new ArrayList<>();
+            for(int i=0;i<a.length();i++) list.add(unpack(a.get(i)));
+            return list;
+        }
+        return obj==JSONObject.NULL?null:obj;
     }
 
     private static int firstOf(int[] a) {

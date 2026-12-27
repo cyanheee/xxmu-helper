@@ -1,6 +1,15 @@
 package com.xxmu.helper;
 
 final class LoginJudge {
+    static String probe(String code, boolean data, boolean success, boolean network) {
+        if (network) return "雨课堂网络异常或超时";
+        if ("80005".equals(code)) return "雨课堂登录已失效，请重新登录";
+        if ("40000".equals(code)) return "雨课堂请求参数错误";
+        if ("50000".equals(code)) return "雨课堂服务器异常";
+        if (("0".equals(code) && data) || (success && (code.isEmpty() || "0".equals(code)))) return "";
+        return "还没有确认雨课堂登录状态，请检查所选区域";
+    }
+
     static String status(boolean completed, boolean verified, String account) {
         if (!completed) return "cancelled";
         if (!verified) return "unverified";

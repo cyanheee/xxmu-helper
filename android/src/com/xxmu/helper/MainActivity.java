@@ -233,11 +233,44 @@ public class MainActivity extends Activity {
             4, 4, 30, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<Runnable>(32));
     private final java.util.concurrent.ConcurrentHashMap<String, Http.Call> calls = new java.util.concurrent.ConcurrentHashMap<>();
 
+    private static final NativeEventQueue EVENTS = new NativeEventQueue();
+    private static volatile java.lang.ref.WeakReference<MainActivity> current = new java.lang.ref.WeakReference<>(null);
+    private static final java.util.concurrent.ExecutorService CLEANUP = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private static void event(String name, Object... args) {
+        EVENTS.enqueue(org.json.JSONObject.quote(name), new org.json.JSONArray(java.util.Arrays.asList(args)).toString());
+        MainActivity page = current.get();
+        if (page != null) page.runOnUiThread(new Runnable() { public void run() { page.kick(); } });
+    }
+    private static org.json.JSONObject payload(String json) {
+        try { return new org.json.JSONObject(json); }
+        catch (Exception invalid) { return new org.json.JSONObject(java.util.Collections.singletonMap("ok",false)); }
+    }
+    private void kick() {
+        if (!shellReady || web == null || current.get()!=this) return;
+        String names = EVENTS.names().replace("\u2028","\\u2028").replace("\u2029","\\u2029");
+        web.evaluateJavascript("(function(){if(typeof window.__onNativeKick==='function'){window.__onNativeKick();return;}"
+                + names + ".forEach(function(e){try{var fn=window[e.name];if(typeof fn!=='function')return;"
+                + "var raw=Host.takeNativeEvent(e.seq);if(raw)fn.apply(window,JSON.parse(raw).args)}catch(err){}})})()",null);
+    }
+
     public class Host {
+        @JavascriptInterface public String pollNativeEvents() { return EVENTS.poll(); }
+        @JavascriptInterface public String takeNativeEvent(long seq) { return EVENTS.take(seq); }
+        @JavascriptInterface public String getLastWipeResult(String id) {
+            return wipeStore().getString(id==null || id.isEmpty()?wipeStore().getString("last",""):id,"{}");
+        }
+        @JavascriptInterface public String readCachedScheduleStatus() {
+            File file = cacheFile(K_KB);
+            String json = ScheduleStore.read(file);
+            return "{\"status\":\"" + (!json.isEmpty()?"ok":file.exists()?"corrupt":"missing") + "\",\"data\":"
+                    + (json.isEmpty()?"null":json) + "}";
+        }
         @JavascriptInterface public int bridgeVersion() { return 3; }
         @JavascriptInterface public String capabilities() {
             return new org.json.JSONArray(java.util.Arrays.asList("bridgeVersion", "capabilities", "applyReminderPlan",
                     "saveScheduleAtomic", "cancelHttp", "clearCookieForDomain", "signOutSession", "wipeAllLocalData",
+                    "queryExpress", "pollNativeEvents", "getLastWipeResult", "readCachedScheduleStatus",
                     "queryExpressJson", "setSessionAdminKey", "getSessionAdminKey")).toString();
         }
         @JavascriptInterface public void setSessionAdminKey(String key) { sessionAdminKey = key == null ? "" : key; }
@@ -319,8 +352,8 @@ public class MainActivity extends Activity {
         /** 清掉教务 Cookie（退出登录 / 强制重新登录） */
         @JavascriptInterface
         public void clearCookies() {
-            boolean ok = clearCookieForDomain(KB_HOST) & clearCookieForDomain(KB_HOST_LEGACY);
-            toast(ok ? "已退出教务登录" : "有教务登录信息未能清除，请再试一次");
+            boolean ok = payload(signOutSession()).optBoolean("ok");
+            toast(ok ? "已清理本机验证标记、提醒和已知教务登录路径" : "部分登录信息或提醒未能清除，请再试一次");
         }
 
         /**
@@ -575,14 +608,15 @@ public class MainActivity extends Activity {
             android.content.SharedPreferences.Editor ed = sp.edit();
             for (String key : sp.getAll().keySet()) {
                 if (key.startsWith("xxmu_license") || key.startsWith("xxmu_ticket") || key.equals("xxmu_kb_ok")
-                        || key.equals("xxmu_admin_key")) ed.remove(key);
+                        || key.equals("xxmu_verified") || key.equals("xxmu_admin_key")) ed.remove(key);
             }
             boolean saved = ed.commit();
+            boolean alarms = ReminderScheduler.cancelAll(MainActivity.this);
             boolean cookies = true;
             for (String host : new String[]{KB_HOST, KB_HOST_LEGACY, "hamu.edu.cn", "xxmu.edu.cn", "cas.hamu.edu.cn", "cas.xxmu.edu.cn"}) {
                 cookies &= clearCookieForDomain(host);
             }
-            return "{\"ok\":" + (saved && cookies) + ",\"prefs\":" + saved + ",\"cookies\":" + cookies + "}";
+            return "{\"ok\":" + (saved && cookies && alarms) + ",\"alarms\":" + alarms + ",\"prefs\":" + saved + ",\"cookies\":" + cookies + "}";
         }
 
         @JavascriptInterface public String wipeAllLocalData(String optsJson) {
@@ -592,7 +626,9 @@ public class MainActivity extends Activity {
                 if (!shellReady) return "{\"ok\":false,\"error\":\"页面还未准备好\"}";
                 String id = java.util.UUID.randomUUID().toString();
                 boolean external = Boolean.TRUE.equals(opts.opt("includeExternal"));
-                runOnUiThread(new Runnable() { public void run() { wipe(id, external); } });
+                if (!wipeStore().edit().putString(id,"{\"ok\":false,\"requestId\":\""+id+"\",\"detail\":\"清理未完成或已中断\"}").commit())
+                    return "{\"ok\":false,\"error\":\"无法记录清理请求\"}";
+                CLEANUP.execute(new Runnable() { public void run() { wipe(id, external); } });
                 return "{\"pending\":true,\"requestId\":" + org.json.JSONObject.quote(id) + "}";
             } catch (Exception e) { return "{\"ok\":false,\"error\":\"清理参数无效\"}"; }
         }
@@ -1122,7 +1158,7 @@ public class MainActivity extends Activity {
                     try {
                         // 回调名先存字段：结果走 onActivityResult，而 Intent 不便回带
                         // 「要调哪个 JS 函数」的字符串，故暂存到 pendingSrcCb。
-                        pendingSrcCb = cbName;
+                        pendingSrcCb = cbName==null?"":cbName;
                         android.content.Intent it = new android.content.Intent(
                                 MainActivity.this, WebActivity.class);
                         it.putExtra(WebActivity.EXTRA_URL, url);
@@ -1312,9 +1348,9 @@ public class MainActivity extends Activity {
          */
         @JavascriptInterface
         public void downloadAndInstall(final String url, final String expectSha) {
-            if (!installBusy.compareAndSet(false, true)) { toast("安装包正在下载，请稍等"); return; }
+            if (!installBusy.compareAndSet(false, true)) { event("__onApkDownload",false,"安装包正在下载，请稍等"); return; }
             final Http.Call download = new Http.Call();
-            if (calls.putIfAbsent("update.apk", download) != null) { installBusy.set(false); return; }
+            if (calls.putIfAbsent("update.apk", download) != null) { installBusy.set(false); event("__onApkDownload",false,"安装包正在下载"); return; }
             try { NETWORK.execute(new Runnable() {
                 public void run() {
                     String msg = "";
@@ -1344,8 +1380,14 @@ public class MainActivity extends Activity {
                         }, download);
                         if (download.cancelled) throw new java.io.InterruptedIOException();
                         if (!expectSha.equalsIgnoreCase(Http.sha256(out))) throw new SecurityException("校验失败：文件摘要不匹配");
+                        checkDownload(download);
+                        File verify = new File(dir,"verify-"+java.util.UUID.randomUUID()+".apk");
+                        checkDownload(download);
+                        if (!out.renameTo(verify)) throw new java.io.IOException();
+                        out = verify;
                         ApkVerifier.verify(MainActivity.this, out);
                         File ready = new File(dir, "update.apk");
+                        checkDownload(download);
                         if (!out.renameTo(ready)) throw new java.io.IOException();
                         out = ready;
                         ok = true;
@@ -1353,38 +1395,40 @@ public class MainActivity extends Activity {
                         msg = e instanceof SecurityException ? e.getMessage() : "下载失败：" + e.getClass().getSimpleName();
                         if (out != null) out.delete();
                     }
-                    calls.remove("update.apk", download);
                     final boolean fOk = ok;
                     final String fMsg = msg;
                     final File fFile = out;
                     runOnUiThread(new Runnable() {
                         public void run() {
-                            installBusy.set(false);
-                            String state = fOk ? startInstall(fFile) : fMsg;
-                            boolean launched = "已拉起安装器".equals(state);
-                            if (web != null) {
-                                web.evaluateJavascript("window.__onApkDownload && window.__onApkDownload("
-                                        + launched + "," + org.json.JSONObject.quote(state) + ")", null);
-                                /* 收尾时补一个满进度：分段结束时最后一次回调可能
-                                 * 因为节流被丢掉，前端会永远停在 97% 那种数字上。 */
-                                if (fOk) {
-                                    web.evaluateJavascript(
-                                            "window.__onApkProgress && window.__onApkProgress("
-                                            + (fFile == null ? 0 : fFile.length()) + ","
-                                            + (fFile == null ? 0 : fFile.length()) + ")", null);
-                                }
+                            String state = fMsg;
+                            try {
+                                checkDownload(download);
+                                if (fOk) state = startInstall(fFile);
+                            } catch (java.io.InterruptedIOException cancelled) {
+                                state = "下载已取消";
+                                if (fFile!=null) fFile.delete();
+                            } catch (RuntimeException error) { state = "无法启动安装器"; }
+                            finally {
+                                calls.remove("update.apk",download);
+                                installBusy.set(false);
+                                event("__onApkDownload","已拉起安装器".equals(state),state);
                             }
+                            if (fOk && fFile.exists()) pushProgress(fFile.length(),fFile.length());
                         }
                     });
                 }
             }); } catch (java.util.concurrent.RejectedExecutionException busy) {
-                calls.remove("update.apk", download); installBusy.set(false); toast("请求较多，请稍后下载");
+                calls.remove("update.apk", download); installBusy.set(false); event("__onApkDownload",false,"请求较多，请稍后下载");
             }
 
 
         }
 
         /** 把进度丢给前端（已在 UI 线程，或从下载线程转进去） */
+        private void checkDownload(Http.Call call) throws java.io.InterruptedIOException {
+            if (call.cancelled || isFinishing() || isDestroyed() || current.get()!=MainActivity.this)
+                throw new java.io.InterruptedIOException();
+        }
         private void pushProgress(final long got, final long total) {
             runOnUiThread(new Runnable() {
                 public void run() {
@@ -1527,21 +1571,10 @@ public class MainActivity extends Activity {
                     } catch (Throwable e) {
                         out = "{\"ok\":false,\"why\":\"查询出错：" + e.getClass().getSimpleName() + "\"}";
                     }
-                    final String payload = out;
-                    runOnUiThread(new Runnable() {
-                        public void run() {
-                            if (web == null) return;
-                            try {
-                                web.evaluateJavascript(
-                                        "window.__onKdTrace&&window.__onKdTrace("
-                                        + org.json.JSONObject.quote(key) + ","
-                                        + payload + ")", null);
-                            } catch (Throwable ignored) {}
-                        }
-                    });
+                    event("__onKdTrace",key,payload(out));
                 }
             }); } catch (java.util.concurrent.RejectedExecutionException busy) {
-                toast("请求较多，请稍后查询");
+                event("__onKdTrace",key,payload("{\"ok\":false,\"error\":\"请求较多，请稍后重试\",\"busy\":true}"));
             }
         }
 
@@ -1714,9 +1747,16 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req == REQ_LOGIN || req == REQ_CX || req == REQ_SRC) {
             String status = data == null ? null : data.getStringExtra(WebActivity.EXTRA_LOGIN_STATUS);
+            java.util.Map<String,String> info = new java.util.LinkedHashMap<>();
+            info.put("platform",req==REQ_LOGIN?"kb":req==REQ_CX?"cx":pendingSrcCb.replaceFirst("^__onSrcDone_",""));
+            info.put("status",status==null?"cancelled":status);
+            String account = LoginJudge.successful(status) ? data.getStringExtra(WebActivity.EXTRA_ACCOUNT) : "";
+            info.put("account",account==null?"":account);
+            info.put("reqId",req==REQ_SRC?pendingSrcCb:java.util.UUID.randomUUID().toString());
+            event("__onLoginStatus",new org.json.JSONObject(info));
             if (!LoginJudge.successful(status)) {
                 res = RESULT_CANCELED;
-                if ("unverified".equals(status)) showToast("还没有核验登录状态，请重新登录后再同步");
+                if ("unverified".equals(status)) showToast("未通过自动核验，请手动同步或重试");
             }
         }
         if (req == REQ_LOGIN) {
@@ -2230,15 +2270,7 @@ public class MainActivity extends Activity {
 
     /** 带账号的学习通登录结果。acct 是登录页 input#phone 的值（可能是手机号）。 */
     private void notifyCxDone(final boolean ok, final String acct) {
-        runOnUiThread(new Runnable() {
-            public void run() {
-                if (web != null) {
-                    web.evaluateJavascript(
-                            "window.__onCxDone && window.__onCxDone(" + ok + ","
-                                    + org.json.JSONObject.quote(acct == null ? "" : acct) + ")", null);
-                }
-            }
-        });
+        event("__onCxDone",ok,acct==null?"":acct);
     }
 
     /**
@@ -2251,15 +2283,8 @@ public class MainActivity extends Activity {
      * 反斜杠，拼进 JS 字符串字面量也不会把这段脚本截断。
      */
     private void notifySrcDone(final boolean ok, final String acct, final String cb) {
-        if (cb == null || cb.length() == 0) return;  // 没给回调名就别调 window[""]
-        final String key = org.json.JSONObject.quote(cb);
-        final String js = "window[" + key + "] && window[" + key + "](" + ok + ","
-                + org.json.JSONObject.quote(acct == null ? "" : acct) + ")";
-        runOnUiThread(new Runnable() {
-            public void run() {
-                if (web != null) web.evaluateJavascript(js, null);
-            }
-        });
+        if (cb == null || cb.isEmpty()) return;
+        event(cb,ok,acct==null?"":acct);
     }
 
     /**
@@ -2400,7 +2425,9 @@ public class MainActivity extends Activity {
                  HTTP_POOL.entrySet().iterator(); it.hasNext(); ) {
                 if (now - it.next().getValue().at > POOL_TTL) it.remove();
             }
-            while (HTTP_POOL.size() >= POOL_MAX) {
+            long chars=value.length();
+            for (PoolItem item:HTTP_POOL.values()) chars+=item.value.length();
+            while (HTTP_POOL.size() >= POOL_MAX || chars>24L*1024*1024) {
                 String oldestKey = null;
                 long oldestAt = Long.MAX_VALUE;
                 for (java.util.Map.Entry<String, PoolItem> en : HTTP_POOL.entrySet()) {
@@ -2410,7 +2437,8 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (oldestKey == null) break;
-                HTTP_POOL.remove(oldestKey);
+                PoolItem removed=HTTP_POOL.remove(oldestKey);
+                if (removed!=null) chars-=removed.value.length();
             }
         }
         HTTP_POOL.put(key, new PoolItem(value, System.currentTimeMillis()));
@@ -2481,27 +2509,41 @@ public class MainActivity extends Activity {
     private void submitHttp(String key, Operation operation) {
         if (key == null || key.isEmpty()) return;
         Http.Call call = new Http.Call();
-        if (calls.putIfAbsent(key, call) != null) return;
+        synchronized (calls) {
+            if (calls.putIfAbsent(key, call) != null) {
+                event("__onHttpRejected",key,"ERR:DuplicateKey");
+                return;
+            }
+            poolGet(key);
+        }
+        final java.util.concurrent.ScheduledFuture<?> timer = DEADLINES.schedule(new Runnable() {
+            public void run() {
+                if (finishHttp(key,call,"ERR:SocketTimeoutException")) call.cancel();
+            }
+        },45,java.util.concurrent.TimeUnit.SECONDS);
         try {
             NETWORK.execute(new Runnable() { public void run() {
                 String result;
-                try { result = operation.run(call); }
+                try { result = call.cancelled ? "ERR:Cancelled" : operation.run(call); }
                 catch (Exception e) { result = "ERR:" + e.getClass().getSimpleName(); }
-                finally { calls.remove(key, call); }
-                deliverHttp(key, call.cancelled ? "ERR:Cancelled" : result);
+                timer.cancel(false);
+                finishHttp(key, call, result);
             } });
         } catch (java.util.concurrent.RejectedExecutionException busy) {
-            calls.remove(key, call);
-            deliverHttp(key, "ERR:Busy:请求较多，请稍后再试");
+            timer.cancel(false);
+            finishHttp(key,call,"ERR:Busy:请求较多，请稍后再试");
         }
     }
 
-    private void deliverHttp(String key, String result) {
-        poolPut(key, result);
-        runOnUiThread(new Runnable() { public void run() {
-            if (web != null) web.evaluateJavascript("window.__onHttpDone&&window.__onHttpDone("
-                    + org.json.JSONObject.quote(key) + "," + org.json.JSONObject.quote(result) + ")", null);
-        } });
+    private static final java.util.concurrent.ScheduledExecutorService DEADLINES = java.util.concurrent.Executors.newScheduledThreadPool(2);
+    private boolean finishHttp(String key, Http.Call call, String result) {
+        synchronized (calls) {
+            if (!calls.remove(key,call)) return false;
+            if (call.cancelled) result="ERR:Cancelled";
+            poolPut(key, result);
+            event("__onHttpDone",key,result);
+            return true;
+        }
     }
 
     /**
@@ -2552,11 +2594,13 @@ public class MainActivity extends Activity {
      * 他收到的是运营商（联通）的**卡片式 5G/RCS 消息**，那类消息未必落在收件箱表里，
      * 也可能在 sms 全表或 MMS 里。所以按三种 URI 依次尝试、按原文去重，任一读到就算。 */
     private void queueSms(boolean granted) {
-        smsWorker.execute(new Runnable() { public void run() {
+        try { smsWorker.execute(new Runnable() { public void run() {
             String result = granted ? readPickupSmsJson(MainActivity.this)
                     : "{\"ok\":false,\"needPerm\":true,\"items\":[],\"error\":\"未获得读取短信权限\"}";
-            runOnUiThread(new Runnable() { public void run() { if (web != null) web.evaluateJavascript("window.__onPickupSms&&window.__onPickupSms(" + result + ")", null); } });
-        } });
+            event("__onPickupSms",payload(result));
+        } }); } catch (java.util.concurrent.RejectedExecutionException closed) {
+            event("__onPickupSms",payload("{\"ok\":false,\"items\":[],\"error\":\"页面已关闭，请重试\"}"));
+        }
     }
 
     private static String readPickupSmsJson(android.content.Context ctx) {
@@ -2634,13 +2678,7 @@ public class MainActivity extends Activity {
      * 或者学校改版换了输入框），这时前端只做提示不做拦截。
      */
     private void notifyLoginAccount(final boolean ok, final String acct) {
-        final String js = "window.__onLoginDone && window.__onLoginDone(" + ok + ","
-                + org.json.JSONObject.quote(acct == null ? "" : acct) + ")";
-        runOnUiThread(new Runnable() {
-            public void run() {
-                if (web != null) web.evaluateJavascript(js, null);
-            }
-        });
+        event("__onLoginDone",ok,acct==null?"":acct);
     }
 
     /** 供外层类使用的 toast（Host.toast 是 JS 接口，外层调不到） */
@@ -2765,6 +2803,7 @@ public class MainActivity extends Activity {
     private void wipe(String id, boolean external) {
         java.util.Map<String, Object> report = new java.util.LinkedHashMap<>();
         report.put("requestId", id);
+        EVENTS.clear();
         sessionAdminKey = "";
         for (Http.Call call : calls.values()) call.cancel();
         HTTP_POOL.clear();
@@ -2775,7 +2814,10 @@ public class MainActivity extends Activity {
             String fp = sp.getString("xxmu_fp", "");
             return sp.edit().clear().putString("xxmu_fp", fp).commit();
         } });
-        step(report, "scheduleCache", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(cacheFile(K_KB)); } });
+        step(report, "scheduleCache", new Cleanup() { public boolean run() throws Exception { synchronized(ScheduleStore.class) {
+            File file=cacheFile(K_KB);
+            return deleteFileIfPresent(file) & deleteFileIfPresent(new File(file+".bak")) & deleteFileIfPresent(new File(file+".part")) & deleteFileIfPresent(new File(file+".bak.part"));
+        } } });
         step(report, "homeworkCache", new Cleanup() { public boolean run() throws Exception { return deleteFileIfPresent(cacheFile(K_HW)); } });
         step(report, "crashLog", new Cleanup() { public boolean run() throws Exception { CrashGuard.clear(MainActivity.this); return CrashGuard.read(MainActivity.this).isEmpty(); } });
         if (external) {
@@ -2799,23 +2841,82 @@ public class MainActivity extends Activity {
             return ok;
         } });
         step(report, "widget", new Cleanup() { public boolean run() throws Exception { ClassWidget.refresh(MainActivity.this); return true; } });
-        if (web == null || !shellReady) return;
-        web.clearCache(true);
-        web.evaluateJavascript("(function(){try{localStorage.clear();return localStorage.length===0}catch(e){return false}})()", new android.webkit.ValueCallback<String>() { public void onReceiveValue(String value) {
-            report.put("localStorage", "true".equals(value));
+        step(report,"cookies",new Cleanup(){ public boolean run() throws Exception {
             CookieManager cm = CookieManager.getInstance();
-            cm.removeAllCookies(new android.webkit.ValueCallback<Boolean>() { public void onReceiveValue(Boolean removed) {
-                step(report, "cookies", new Cleanup() { public boolean run() throws Exception { cm.flush(); return !cm.hasCookies(); } });
-                report.put("ok", !report.containsValue(false));
-                if (web != null && shellReady) web.evaluateJavascript("window.__onWipeDone&&window.__onWipeDone("
-                        + new org.json.JSONObject(report) + ")", null);
-            } });
-        } });
+            cm.removeAllCookies(null);
+            cm.flush();
+            return !cm.hasCookies();
+        }});
+        report.put("at",System.currentTimeMillis());
+        report.put("localStorage",false);
+        report.put("ok",false);
+        report.put("detail","本地页面存储尚未清除");
+        org.json.JSONObject result = new org.json.JSONObject(report);
+        android.content.SharedPreferences store = wipeStore();
+        store.edit().putString("last",id).putString(id,result.toString()).commit();
+        for (String key:store.getAll().keySet()) {
+            if (key.equals("last") || key.equals(id)) continue;
+            long at = payload(store.getString(key,"{}")).optLong("at");
+            if (at>0 && System.currentTimeMillis()-at>7L*86400000) store.edit().remove(key).apply();
+        }
+        MainActivity page = current.get();
+        if (page!=null) page.runOnUiThread(new Runnable(){public void run(){page.finishStorage();}});
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable(){public void run(){
+            publishWipe(id);
+        }},5000);
+    }
+
+    private android.content.SharedPreferences wipeStore() {
+        return getApplicationContext().getSharedPreferences("wipe_results",MODE_PRIVATE);
+    }
+    private void publishWipe(String id) {
+        org.json.JSONObject result = payload(wipeStore().getString(id,"{}"));
+        if (result.optBoolean("reported")) return;
+        try {
+            result.put("reported",true);
+            wipeStore().edit().putString(id,result.toString()).commit();
+            event("__onWipeDone",result);
+        } catch (Exception ignored) {}
+    }
+    private void finishStorage() {
+        if (web==null || !shellReady || current.get()!=this) return;
+        for (String id:wipeStore().getAll().keySet()) {
+            if (id.equals("last")) continue;
+            org.json.JSONObject r = payload(wipeStore().getString(id,"{}"));
+            if (!r.has("localStorage") || r.optBoolean("localStorage")) continue;
+            web.clearCache(true);
+            web.evaluateJavascript("(function(){try{localStorage.clear();return localStorage.length===0}catch(e){return false}})()",new android.webkit.ValueCallback<String>() {
+                public void onReceiveValue(String value) {
+                    try {
+                        org.json.JSONObject result=payload(wipeStore().getString(id,"{}"));
+                        if ("true".equals(value)) {
+                            result.put("localStorage",true);
+                            result.remove("ok");
+                            boolean ok=true;
+                            java.util.Iterator<String> keys=result.keys();
+                            while(keys.hasNext()) if (Boolean.FALSE.equals(result.opt(keys.next()))) ok=false;
+                            result.put("ok",ok).put("detail",ok?"清理完成":"部分项目清理失败");
+                            wipeStore().edit().putString(id,result.toString()).commit();
+                        }
+                        publishWipe(id);
+                    } catch(Exception ignored) {}
+                }
+            });
+        }
     }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        CLEANUP.execute(new Runnable() { public void run() {
+            ReminderScheduler.recoverPending(getApplicationContext());
+        }});
+        current = new java.lang.ref.WeakReference<>(this);
+        consumeTab(getIntent());
+        if (!installBusy.get()) {
+            File[] files = new File(getCacheDir(), ApkProvider.DIR).listFiles();
+            if (files!=null) for (File file:files) if (file.getName().endsWith(".part") || file.getName().startsWith("verify-")) file.delete();
+        }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("xxmu_admin_key").apply();
         if (b != null) {
             pendingSrcCb = b.getString("src", "");
@@ -2887,10 +2988,15 @@ public class MainActivity extends Activity {
             }
             @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView v, android.webkit.WebResourceRequest req) {
                 if (local(req.getUrl().toString())) return null;
+                String dest = req.getRequestHeaders().get("Sec-Fetch-Dest");
+                String accept = req.getRequestHeaders().get("Accept");
+                boolean passive = dest != null ? dest.matches("image|font|audio|video") :
+                        accept != null && accept.matches("(?i)^(image|font|audio|video)/.*");
+                if (!req.isForMainFrame() && passive && OriginPolicy.isAllowedExternalSubresource(req.getUrl().toString(),req.getMethod())) return null;
                 return new android.webkit.WebResourceResponse("text/plain", "UTF-8", new java.io.ByteArrayInputStream(new byte[0]));
             }
             @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap icon) { shellReady = false; }
-            @Override public void onPageFinished(WebView v, String u) { shellReady = local(u) && u.equals(v.getUrl()); }
+            @Override public void onPageFinished(WebView v, String u) { shellReady = local(u) && u.equals(v.getUrl()); if (shellReady) { finishStorage(); kick(); } }
             @Override public void onReceivedSslError(WebView v, android.webkit.SslErrorHandler h, android.net.http.SslError e) { h.cancel(); }
         });
         web.setWebChromeClient(new Chrome());
@@ -2923,24 +3029,19 @@ public class MainActivity extends Activity {
         web.loadUrl("file:///android_asset/index.html");
         setContentView(web);
 
-        /* v2.2.0：从「作业截止 / 考试开考」通知点进来时，落到学习页。
-         *
-         * 为什么不用 evaluateJavascript 直接切：那一刻页面还没加载完，
-         * evaluate 会丢（或者被后来的 switchTab 覆盖回去）。改成把目标页
-         * 写进 pref，由 app.js 启动时自己读一次再清掉 —— pref 是同步的、
-         * 谁先跑都不影响，也不会因为 Activity 重建而丢。
-         *
-         * 只在真的带了 extra 时才写，普通冷启动不会平白多一次存储写。 */
-        try {
-            String tab = getIntent() == null ? null : getIntent().getStringExtra("xxmu_tab");
-            if (tab != null && tab.length() > 0) {
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString("xxmu_launch_tab", tab).apply();
-                /* 清掉 extra，避免旋转/重建时反复把人拽回学习页 */
-                getIntent().removeExtra("xxmu_tab");
-            }
-        } catch (Throwable ignored) {
-        }
+    }
+
+    private void consumeTab(android.content.Intent it) {
+        if (it==null || !it.hasExtra("xxmu_tab")) return;
+        String tab = ReminderDiffEngine.tab(it.getStringExtra("xxmu_tab"),"class");
+        it.removeExtra("xxmu_tab");
+        getSharedPreferences(PREFS,MODE_PRIVATE).edit().putString("xxmu_launch_tab",tab).apply();
+    }
+    @Override protected void onNewIntent(android.content.Intent it) {
+        super.onNewIntent(it);
+        setIntent(it);
+        consumeTab(it);
+        kick();
     }
 
     /**
@@ -3036,7 +3137,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onResume() {
-        super.onResume();        /* 从别的 App（完美校园、支付宝）切回来时告诉页面一声。
+        super.onResume();
+        kick();        /* 从别的 App（完美校园、支付宝）切回来时告诉页面一声。
          * WebView 里 visibilitychange 不一定触发（真机切后台 WebView 常保持「可见」状态），
          * 所以由 Java 侧补一条回调，页面自己决定要不要刷新（宿舍空调度数就是靠这个）。
          * 用 evaluateJavascript 而不是 loadUrl("javascript:")——后者会把返回值当导航。 */
@@ -3084,7 +3186,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        smsWorker.shutdownNow();
+        smsWorker.shutdown();
+        shellReady = false;
         for (Http.Call call : calls.values()) call.cancel();
         HTTP_POOL.clear();
         /* 什么都不清是有代价的：

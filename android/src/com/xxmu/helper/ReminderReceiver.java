@@ -87,10 +87,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     /** 脏值一律回落「上课」：老列表里没有 kind，必须照旧按上课说。 */
     public static String normKind(String k) {
-        if (KIND_HW.equals(k)) return KIND_HW;
-        if (KIND_EXAM.equals(k)) return KIND_EXAM;
-        if (KIND_TODO.equals(k)) return KIND_TODO;
-        return KIND_CLASS;
+        return ReminderDiffEngine.kind(k);
     }
 
     /** 脏值一律回落「响铃」：老版本存的列表里没有 mode，也必须照常响。 */
@@ -197,12 +194,12 @@ public class ReminderReceiver extends BroadcastReceiver {
         /* 短信方式：点通知 → 系统短信编辑页，正文写好，收件人空着。
          * smsto: 不带号码，多数 ROM 会开一条新短信让用户自己选联系人。
          * 用 getActivity 而不是 getBroadcast：这一步不该再回到我们自己的代码。 */
-        if (!body.isEmpty()) text = body;
+        if (!body.isEmpty()) text = body + " · " + text;
         int id = Math.abs(eventId.hashCode() % 2000000000);
         PendingIntent pi;
         int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
         if (MODE_SMS.equals(mode)) {
-            Intent sms = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"));
+            Intent sms = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:#" + Uri.encode(eventId)));
             sms.putExtra("sms_body", smsBody(label, text, "", mins));
             sms.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             pi = PendingIntent.getActivity(context, id,
@@ -213,7 +210,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             /* v2.2.0：作业/考试那条点进去直接落到学习页，不是课表页。
              * 课表页对他此刻没用 —— 他要看的是「还有哪几件没交」。 */
             it.setData(Uri.parse("xxmu://notification/" + Uri.encode(eventId)));
-            it.putExtra("xxmu_tab", tab.isEmpty() ? (isClass ? "kb" : "learn") : tab);
+            it.putExtra("xxmu_tab", ReminderDiffEngine.tab(tab, kind));
             pi = PendingIntent.getActivity(context, id, it, flags | PendingIntent.FLAG_UPDATE_CURRENT);
         }
 

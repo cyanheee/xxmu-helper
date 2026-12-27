@@ -168,7 +168,7 @@ public final class WidgetClockTestMain {
         eq(WidgetClock.stateOf(s1, e1, 1, 1, 479), WidgetClock.TODO, "课前 1 分钟 → 还没开始");
         eq(WidgetClock.stateOf(s1, e1, 1, 1, 480), WidgetClock.NOW, "上课那一分钟 → 正在上");
         eq(WidgetClock.stateOf(s1, e1, 1, 1, 500), WidgetClock.NOW, "课中 → 正在上");
-        eq(WidgetClock.stateOf(s1, e1, 1, 1, 520), WidgetClock.NOW, "下课那一分钟仍算在上");
+        eq(WidgetClock.stateOf(s1, e1, 1, 1, 520), WidgetClock.DONE, "下课那一分钟已结束");
         eq(WidgetClock.stateOf(s1, e1, 1, 1, 521), WidgetClock.DONE, "下课下一分钟 → 已上完");
         eq(WidgetClock.stateOf(null, null, 1, 1, 500), WidgetClock.UNKNOWN, "没钟点表 → 不知道");
         eq(WidgetClock.stateOf(s1, e1, 9, 9, 500), WidgetClock.UNKNOWN, "节次超表 → 不知道");

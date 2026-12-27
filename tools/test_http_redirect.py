@@ -3,7 +3,7 @@
 Http.java 受控跟跳离线验证（v1.1.83 重定向环）
 
 起一个本地 HTTP 服务，模拟四种现场：
-  A 302 环（a -> b -> a -> b ...）      期望：ERR:TooManyRedirects + 跳转链里有 302
+  A 302 环（a -> b -> a -> b ...）      期望：ERR:TooManyRedirects，不泄漏跳转链
   B 单跳 302 落地 200                    期望：200|正文，且最终 URL 的 Cookie 被重取
   C 303 把 POST 降级 GET                 期望：落地 200，且第二跳 method 是 GET、body 为空
   D 307 保留 POST + body                 期望：落地 200，且第二跳 method 仍 POST、body 原样
@@ -129,11 +129,8 @@ public class TestRedirect {
         out = Http.request(base + "/loop/a", "GET", null, "SEG=first", null, null, null, src("SEG=first"));
         ok("A 302 环 返回 TooManyRedirects",
            out.indexOf("ERR:TooManyRedirects") == 0, out);
-        ok("A 302 环 错误里带跳转链",
-           out.indexOf("跳转链") > 0 && out.indexOf("302") > 0, out);
-        ok("A 302 环 跟满上限就停：6 次 302 = 跟 5 跳 + 第 6 次不再跟",
-           count302(out) == 6 && out.indexOf("最多跟 5 跳") > 0, "跳数=" + count302(out));
-
+        ok("A 302 环 不泄漏地址和跳转链",
+           !out.contains("跳转链") && !out.contains("/loop/") && !out.contains("SEG="), out);
         // ---- B 单跳落地 ----
         out = Http.request(base + "/one/start", "GET", null, "SEG=first", null, null, null, src("SEG=first"));
         ok("B 单跳 落地 200 且有正文",
@@ -176,6 +173,7 @@ def build_harness():
     with open(os.path.join(src_dir, "TestRedirect.java"), "w", encoding="utf-8") as f:
         f.write(JAVA_SRC)
     srcs = [os.path.join(ROOT, "android", "src", "com", "xxmu", "helper", "Http.java"),
+            os.path.join(ROOT, "android", "src", "com", "xxmu", "helper", "OriginPolicy.java"),
             os.path.join(src_dir, "TestRedirect.java")]
     cls = os.path.join(BUILD, "classes")
     os.makedirs(cls, exist_ok=True)
@@ -229,6 +227,7 @@ def main():
         return any(frag in x for x in trace)
 
     checks = [
+        ("两种入口各跟五跳即停止", len(trace)==18 and all(x.startswith("GET /loop/") for x in trace[:6]+trace[-6:])),
         ("B 落地跳带的是新 cookie SEG=second", has("GET /one/end cookie=SEG=second")),
         ("C 303 后是 GET 且无 body", has("GET /c/end cookie=SEG=third body=b''")),
         ("D 307 后仍是 POST 且 body 原样", has("POST /d/end cookie=SEG=fourth body=b'keep=1'")),

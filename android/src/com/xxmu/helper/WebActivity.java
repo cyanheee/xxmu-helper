@@ -635,7 +635,7 @@ public class WebActivity extends Activity {
     /** 上次校验的时刻，用来节流：同一批页面跳转里连着触发 onPageFinished 时别打成一串 */
     private long verifyAt = 0;
     private boolean verifying = false;
-    /** 连续校验失败次数。>=1 时再点一次「完成」就强制返回，别把人卡死在登录页 */
+    /** 连续校验失败次数。>=1 时再点一次「完成」就以未核验状态返回，别把人卡死在登录页 */
     private int verifyFail = 0;
 
     /** v2.18.0：这一次页面加载里是否已经给过「教务没部署」的提示，避免反复刷 */
@@ -1526,10 +1526,11 @@ public class WebActivity extends Activity {
                 org.json.JSONObject response = new org.json.JSONObject(Http.text(raw));
                 String code = response.optString("errcode", response.optString("code"));
                 org.json.JSONObject data = response.optJSONObject("data");
-                if ("0".equals(code) && data != null && data.length() > 0) return new Verdict(true, "");
+                String error = LoginJudge.probe(code, data != null, Boolean.TRUE.equals(response.opt("success")),false);
+                return new Verdict(error.isEmpty(),error);
             }
         } catch (Exception invalid) { /* 登录页或异常响应不能证明登录成功 */ }
-        return new Verdict(false, "还没有确认雨课堂登录状态，请检查所选区域");
+        return new Verdict(false, LoginJudge.probe("",false,false,raw==null || raw.startsWith("ERR:")));
     }
 
     /** v2.18.0：这个地址是不是教务域（新旧都算）。只有教务域的错误才由我们接管。 */
@@ -1719,7 +1720,7 @@ public class WebActivity extends Activity {
             public void run() {
                 String raw;
                 try {
-                    raw = Http.request(vu, "GET", null, null, referer, null, new Http.CookieProvider() { public String cookiesFor(String target) {
+                    raw = Http.request(vu, "GET", null, null, referer, OriginPolicy.domain(vu,"yuketang.cn") ? "xtbz: ykt" : null, new Http.CookieProvider() { public String cookiesFor(String target) {
                         if (!OriginPolicy.origin(vu).equals(OriginPolicy.origin(target))) throw new SecurityException();
                         return CookieManager.getInstance().getCookie(target);
                     } }, 15000, new Http.Call());
@@ -1741,11 +1742,11 @@ public class WebActivity extends Activity {
                             confirmedAccount = account;
                             finishWithResult(true);
                         } else {
-                            // 只有用户手点的失败才计入「强制放行」次数：
+                            // 只有用户手点的失败才计入「未核验返回」次数：
                             // 页面跳转触发的失败可能只是他还没打完密码
                             if (manual) {
                                 verifyFail++;
-                                toastToUser(v.why + "。确认已经登录了？再按一次「完成」可强制返回");
+                                toastToUser(v.why + "。再按一次「完成」返回后，请手动同步或重试");
                             }
                         }
                     }

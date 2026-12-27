@@ -14,6 +14,14 @@ public final class NativeTest {
 
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
+            case "events": events(); break;
+            case "schedule":
+                eq(false,SchedulePolicy.accept(1,false,false,false));
+                eq(false,SchedulePolicy.accept(0,false,false,true));
+                eq(true,SchedulePolicy.accept(0,false,true,true));
+                eq(true,SchedulePolicy.accept(2,true,false,true));
+                for(Object invalid:Arrays.asList(null,0,1.5,99,"3")) eq(false,SchedulePolicy.slot(invalid,14));
+                break;
             case "origin": origin(); break;
             case "login": login(); break;
             case "reminders": reminders(); break;
@@ -29,6 +37,17 @@ public final class NativeTest {
                 HttpServer a = server(), b = server();
                 try {
                     if (args[0].equals("redirect")) redirect(a, b);
+                    else if (args[0].equals("large")) {
+                        a.createContext("/", x -> {
+                            byte[] bytes=new byte[16384];
+                            try {
+                                x.sendResponseHeaders(200,16777217);
+                                for(int i=0;i<1024;i++) x.getResponseBody().write(bytes);
+                                x.getResponseBody().write(1);
+                            } finally { x.close(); }
+                        });
+                        eq("ERR:ResponseTooLarge",Http.get(url(a),""));
+                    }
                     else if (args[0].equals("timeout")) timeout(a);
                     else if (args[0].equals("single")) single(a, new File(args[1], "single.part"));
                     else if (args[0].equals("download")) download(a, new File(args[1], "data.part"));
@@ -37,7 +56,36 @@ public final class NativeTest {
         }
     }
 
+    static void events() throws Exception {
+        NativeEventQueue q=new NativeEventQueue();
+        long first=q.enqueue("\"__onPickupSms\"","[{\"text\":\"中\u2028文\u2029\"}]");
+        eq(false,q.names().contains("text"));
+        eq(true,q.take(first).contains("中\u2028文"));
+        eq("",q.take(first));
+        List<Thread> producers=new ArrayList<>();
+        for(int i=0;i<4;i++) producers.add(new Thread(()->{
+            for(int j=0;j<50;j++) q.enqueue("\"__onKdTrace\"","[\"key\",{}]");
+        }));
+        Set<Object> seen=new HashSet<>();
+        for(Thread t:producers)t.start();
+        do {
+            for(Object row:(List<?>)new TestJson(q.poll()).value()) eq(true,seen.add(((Map<?,?>)row).get("seq")));
+        } while(producers.stream().anyMatch(Thread::isAlive));
+        for(Thread t:producers)t.join();
+        for(Object row:(List<?>)new TestJson(q.poll()).value()) eq(true,seen.add(((Map<?,?>)row).get("seq")));
+        eq(200,seen.size()); eq("[]",q.poll());
+        for(int i=0;i<201;i++) q.enqueue("\"test\"","[]");
+        eq("",q.take(202)); eq(200,((List<?>)new TestJson(q.poll()).value()).size());
+    }
     static void origin() {
+        eq("pinduoduo.com",OriginPolicy.business("https://m.pinduoduo.net/mdkd/package"));
+        eq("",OriginPolicy.business("https://evil.pinduoduo.net/"));
+        for(String path:Arrays.asList("/v1/photo?k=p123","/image.jpg","/a.woff2"))
+            eq(true,OriginPolicy.isAllowedExternalSubresource("https://example.org"+path,"GET"));
+        for(String path:Arrays.asList("/evil.js?x=.png","/a.css","/a.html"))
+            eq(false,OriginPolicy.isAllowedExternalSubresource("https://example.org"+path,"GET"));
+        eq(false,OriginPolicy.isAllowedExternalSubresource("http://example.org/a.jpg","GET"));
+        eq(false,OriginPolicy.isAllowedExternalSubresource("https://example.org/a.jpg","POST"));
         String a = "https://JW.xxmu.edu.cn:443/", b = "https://hamu.edu.cn";
         eq("https://jw.xxmu.edu.cn", OriginPolicy.origin(a));
         for (String bad : Arrays.asList("file:///a", "https://me:pw@xxmu.edu.cn", "https://xxmu.edu.cn.evil.com", "https://fakexxmu.edu.cn"))
@@ -52,6 +100,13 @@ public final class NativeTest {
     }
 
     static void login() {
+        eq("",LoginJudge.probe("0",true,false,false));
+        eq("",LoginJudge.probe("",false,true,false));
+        assert !LoginJudge.probe("0",false,false,false).isEmpty();
+        assert LoginJudge.probe("80005",true,true,false).contains("重新登录");
+        assert LoginJudge.probe("40000",false,false,false).contains("参数");
+        assert LoginJudge.probe("50000",false,false,false).contains("服务器");
+        assert LoginJudge.probe("",false,false,true).contains("超时");
         eq("cancelled", LoginJudge.status(false, true, "123"));
         eq("unverified", LoginJudge.status(true, false, "123"));
         eq(false, LoginJudge.successful("unverified"));
@@ -70,23 +125,43 @@ public final class NativeTest {
         ReminderDiffEngine diff = new ReminderDiffEngine(old, plan, false);
         eq(Collections.singleton("a"), diff.toKeep);
         List<String> log = new ArrayList<>();
-        eq(Arrays.asList("b"), diff.apply(old, plan, id -> {
+        eq(Arrays.asList("b"), diff.apply(old, plan, id -> log.add("prepare"), id -> {
             log.add(id);
             if (id.equals("b")) throw new SecurityException();
         }, id -> log.add("-" + id)));
-        eq(Arrays.asList("b", "d", "-c"), log);
-        eq("two", old.get("b")); eq("four", old.get("d")); eq(null, old.get("c"));
+        eq(Arrays.asList("prepare", "b", "d"), log);
+        eq("two", old.get("b")); eq("four", old.get("d")); eq("three", old.get("c"));
+        for (int n : new int[]{200,201,400,401,500,501}) {
+            Map<String,Integer> m = new LinkedHashMap<>();
+            for (int i=n;i>0;i--) m.put(""+i,i);
+            eq(Math.max(0,n-500), ReminderDiffEngine.cap(m,Integer::compare));
+            eq(Math.min(n,500),m.size()); eq(true,m.containsKey("1"));
+        }
+        eq("class", ReminderDiffEngine.kind("course")); eq("hw",ReminderDiffEngine.kind("work"));
+        eq("learn", ReminderDiffEngine.tab("me","todo")); eq("kb", ReminderDiffEngine.tab("evil","course"));
+        Map<String,String> disk = new HashMap<>();
+        try {
+            new ReminderDiffEngine(old,plan,true).apply(old,plan,id->disk.putAll(plan),id->{throw new Error("kill");},id->{});
+            throw new AssertionError();
+        } catch (Error killed) { eq("kill",killed.getMessage()); }
+        eq(plan.keySet(),new ReminderDiffEngine(old,disk,true).toAddOrUpdate);
         eq(old.keySet(), new ReminderDiffEngine(old, Collections.emptyMap(), false).toCancel);
         eq(plan.keySet(), new ReminderDiffEngine(old, plan, true).toAddOrUpdate);
     }
 
     static void widget() {
+        Map<String,Object> legacy=new HashMap<>(); legacy.put("type","stop");
+        String scope=WidgetOps.bindLegacy(Arrays.asList(legacy),"20990000001","A","20990000001","");
+        eq(false,legacy.containsKey("needsConfirm"));
+        WidgetOps.bindLegacy(Arrays.asList(legacy),"20990000001","B","20990000001",scope);
+        eq(true,legacy.get("needsConfirm"));
         WidgetOps.Course c = WidgetOps.make("课程", "A", 2, new int[]{1,2}, new int[]{1,2});
         for (String op : Arrays.asList("stop", "move")) {
-            List<String> args = Arrays.asList("v","2","op",op,"name","课程","weeks","2","periods","1","to.day","4");
+            List<String> args = Arrays.asList("v","2","op",op,"name","课程","weeks","2","periods","1","to.day","4","to.weeks","2","to.periods","1");
             List<WidgetOps.Course> result = WidgetOps.apply(Arrays.asList(c), Arrays.asList(args));
             List<String> slots = new ArrayList<>();
             for (WidgetOps.Course row : result) for (int w : row.weeks) for (int p : row.periods) slots.add("" + w + row.day + p);
+            Collections.sort(slots);
             eq(op.equals("move") ? Arrays.asList("121","122","222","241") : Arrays.asList("121","122","222"), slots);
         }
         try {
@@ -137,7 +212,10 @@ public final class NativeTest {
         a.createContext("/post", x -> jump(x, url(b), 307));
         eq("ERR:CrossOriginRedirectBlocked", Http.request(url(a)+"/post", "POST", "data", "", "", "", ""));
     }
-    static void timeout(HttpServer a) {
+    static void timeout(HttpServer a) throws Exception {
+        Http.Call queued=new Http.Call();
+        Thread.sleep(30);
+        eq("ERR:SocketTimeoutException",Http.request(url(a),"GET",null,null,null,null,null,10,queued));
         a.createContext("/", x -> {
             try { Thread.sleep(180); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             jump(x, "/", 302);

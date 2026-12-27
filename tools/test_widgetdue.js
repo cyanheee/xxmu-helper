@@ -156,13 +156,17 @@ public final class WidgetDueTestMain {
 
     static void lineTests() {
         WidgetDue.Item w = WidgetDue.make(WidgetDue.KIND_WORK, "病理实验报告", "病理学", NOW + 25 * MIN, "待做", false);
-        eq(WidgetDue.line(w, NOW), "\\u23f0 病理实验报告 · 还剩 25 分钟", "整行：作业 + 剩余");
+        eq(WidgetDue.line(w, NOW), "\\u23f0 病理实验报告 · 距截止还剩 25 分钟", "整行：作业 + 剩余");
         WidgetDue.Item e = WidgetDue.make(WidgetDue.KIND_EXAM, "期中考试", "药理学", NOW + 3 * DAY, "未开始", true);
-        eq(WidgetDue.line(e, NOW), "\\u23f3 期中考试 · 还剩 3 天", "整行：未开考考试 + 剩余");
+        e.startTs = NOW + MIN;
+        eq(WidgetDue.pick(java.util.Arrays.asList(w,e), NOW, 1).get(0).name,"期中考试","开考更急");
+        eq(WidgetDue.urgent(e,NOW+MIN),e.dueTs,"开考后切换颜色依据");
+        ok(WidgetDue.line(e,NOW+MIN).contains("进行中，距结束"),"开考后重算");
+        eq(WidgetDue.line(e, NOW), "\\u23f3 期中考试 · 距开考还剩 1 分钟", "整行：未开考考试 + 剩余");
         WidgetDue.Item noTime = WidgetDue.make(WidgetDue.KIND_WORK, "读书笔记", "生理学", 0L, "待做", false);
         eq(WidgetDue.line(noTime, NOW), "\\u23f0 读书笔记", "整行：读不到时间就只说名字，不编剩余");
         WidgetDue.Item noName = WidgetDue.make(WidgetDue.KIND_WORK, "   ", "生理学", NOW + HOUR, "待做", false);
-        eq(WidgetDue.line(noName, NOW), "\\u23f0 未命名作业 · 还剩 1 小时", "整行：空名字兜底「未命名作业」");
+        eq(WidgetDue.line(noName, NOW), "\\u23f0 未命名作业 · 距截止还剩 1 小时", "整行：空名字兜底「未命名作业」");
         eq(WidgetDue.line(null, NOW), "", "整行：null → 空串");
     }
 

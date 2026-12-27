@@ -210,6 +210,7 @@ public class TestHttp {
 
     # 只要 Http.java + TestHttp.java（不引 MainActivity 那一大坨）
     srcs = [os.path.join(ROOT, "android", "src", "com", "xxmu", "helper", "Http.java"),
+            os.path.join(ROOT, "android", "src", "com", "xxmu", "helper", "OriginPolicy.java"),
             os.path.join(src_dir, "TestHttp.java")]
     cls = os.path.join(BUILD, "classes")
     os.makedirs(cls, exist_ok=True)
