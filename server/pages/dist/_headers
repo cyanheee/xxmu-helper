@@ -12,6 +12,16 @@
 # 给 1 天已经足够保守。
 # 404 分支不缓存（_worker.js 里已排除）。
 
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/admin*
+  Cache-Control: no-store
+
+/v1/admin/*
+  Cache-Control: no-store
+
 /
   Cache-Control: public, max-age=86400, s-maxage=86400
 

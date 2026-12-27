@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""PC 端一键同步：青果课表 + 学习通作业 -> data/*.json + web/*.js + android/assets/*.js
+"""PC 端一键同步：青果课表 + 学习通作业 -> ~/.xxmu/sync-data
 
 用法：
     python tools/sync_all.py                    # 全量（课表用已保存的 session 直接拉，免验证码）
@@ -8,7 +8,6 @@
     python tools/sync_all.py --captcha 1234      # 用刚才的验证码完成登录并同步
     python tools/sync_all.py --hw-only           # 只同步作业
     python tools/sync_all.py --kb-only           # 只同步课表
-    python tools/sync_all.py --no-assets         # 不同步 android/assets（只改 web/ 时用）
 
 退出码：0 成功 / 2 登录态失效 / 3 需要人工输入验证码 / 4 部分失败
 """
@@ -36,7 +35,7 @@ def banner(msg):
     print("\n=== %s  %s ===" % (msg, time.strftime("%Y-%m-%d %H:%M:%S")))
 
 
-def do_kb(user=None, pwd=None, captcha=None, assets=True):
+def do_kb(user=None, pwd=None, captcha=None, public=False):
     """课表：有 session 就直接拉；否则需要登录（验证码要人工看图）。"""
     ck = kingo.load_session()
     if ck:
@@ -46,7 +45,7 @@ def do_kb(user=None, pwd=None, captcha=None, assets=True):
             html = kingo.fetch_schedule(ck, u, xn=paths.XN, xq=paths.XQ)
             if len(html) < 2000:
                 raise RuntimeError("课表 HTML 太短（%d），可能 session 过期" % len(html))
-            return _write_schedule(html, u, assets)
+            return _write_schedule(html, u, public)
         except Exception as e:
             print("session 失效（%s），需要重新登录" % e)
     # 账号密码兜底：环境变量 XXMU_USER / XXMU_PWD（cron 用）或命令行
@@ -57,7 +56,7 @@ def do_kb(user=None, pwd=None, captcha=None, assets=True):
               "或设 XXMU_USER / XXMU_PWD")
         return "need_login"
     banner("课表：登录")
-    r = S.sync(user, pwd, captcha, push_assets=assets)
+    r = S.sync(user, pwd, captcha, write_public_seed=public)
     if r.get("need_captcha"):
         print("验证码图 -> %s" % r["img"])
         print("看清后跑：python tools/sync_all.py --captcha 验证码")
@@ -69,14 +68,14 @@ def do_kb(user=None, pwd=None, captcha=None, assets=True):
 def _session_user():
     """从已有 schedule.json 里取学号，避免命令行重复输入。"""
     import json
-    p = os.path.join(ROOT, "data", "schedule.json")
+    p = paths.PRIVATE/"schedule.json"
     try:
         return json.load(open(p, encoding="utf-8")).get("user")
     except Exception:
         return None
 
 
-def _write_schedule(html, user, assets):
+def _write_schedule(html, user, public):
     cells = parse_kb.parse(html)
     if not cells:
         raise RuntimeError("解析出 0 个课表格子，页面结构可能变了")
@@ -84,17 +83,12 @@ def _write_schedule(html, user, assets):
     out = {"user": user, "synced_at": int(time.time()), "term": paths.TERM,
            "cells": cells, "courses": courses, "times": xtimes.TIMES,
            "count": sum(len(c["courses"]) for c in cells)}
-    import json
-    with open(os.path.join(ROOT, "data", "schedule.json"), "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=1)
-    S.write_js(os.path.join(ROOT, "web", "data.js"), "SCHEDULE", out)
-    if assets:
-        S.write_js(os.path.join(ROOT, "android", "assets", "data.js"), "SCHEDULE", out)
+    paths.store('schedule', out, public)
     print("课表 OK：%d 门课 / %d 个格子" % (len(courses), len(cells)))
     return "ok"
 
 
-def do_hw(assets=True):
+def do_hw(public=False):
     banner("作业：学习通")
     try:
         d = SH.build()
@@ -102,18 +96,7 @@ def do_hw(assets=True):
         print("学习通登录态失效：%s" % e)
         print("→ 手机重登学习通后 adb pull，路径见 XXMU_COOKIE_DB=%s" % paths.COOKIE_DB)
         return "cookie_expired"
-    import json
-    os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
-    with open(os.path.join(ROOT, "data", "homework.json"), "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
-    payload = ("window.HOMEWORK = "
-               + json.dumps(d, ensure_ascii=False, separators=(",", ":")) + ";\n")
-    targets = [os.path.join(ROOT, "web", "homework.js")]
-    if assets:
-        targets.append(os.path.join(ROOT, "android", "assets", "homework.js"))
-    for p in targets:
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(payload)
+    paths.store('homework', d, public)
     print("作业 OK：课程 %d 门 / 作业 %d 条 / 待做 %d 条 / 考试待考 %d"
           % (d["courses"], d["total"], d["pending"], d.get("exam_upcoming", 0)))
     if d["errors"]:
@@ -130,19 +113,19 @@ def main():
     ap.add_argument("--user", help="学号（复用 session 时可选，默认读 schedule.json）")
     ap.add_argument("--kb-only", action="store_true")
     ap.add_argument("--hw-only", action="store_true")
-    ap.add_argument("--no-assets", action="store_true", help="不写 android/assets")
+    ap.add_argument('--write-public-seed', action='store_true')
     a = ap.parse_args()
 
-    assets = not a.no_assets
+    public = a.write_public_seed
     print("[env] " + paths.describe())
 
     results = {}
     if not a.hw_only:
         user = (a.login[0] if a.login else None) or a.user or _session_user()
         pwd = a.login[1] if a.login else None
-        results["kb"] = do_kb(user, pwd, a.captcha, assets)
+        results["kb"] = do_kb(user, pwd, a.captcha, public)
     if not a.kb_only:
-        results["hw"] = do_hw(assets)
+        results["hw"] = do_hw(public)
 
     print("\n--- 汇总 ---")
     for k, v in results.items():

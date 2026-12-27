@@ -4,7 +4,7 @@ import re
 
 def parse_weeks(s):
     """'10-12[1-2]' -> (weeks=[10,11,12], periods=[1,2])"""
-    m = re.match(r'([\d,\-]+)\[([\d\-]+)\]', s.strip())
+    m = re.match(r'([\d,\-]+)\[([\d,\-]+)\]', s.replace('，', ',').replace(' ', '').strip())
     if not m: return [], []
     weeks = []
     for part in m.group(1).split(','):
