@@ -2,10 +2,16 @@ export const warning = '尚未确认停水。请留在机器旁核对出水口�
 
 export function observeWater(state, data, now, settleGap) {
   const status=Number(data?.status)||0, amount=Number(data?.amount)||0;
-  const next={...state,status,amount,identify:data?.identify||state.identify,elapsedMs:Math.max(0,now-state.startedAt)};
-  if (status===3 || status===5) return {...next,phase:'done',done:true,confirmed:true,error:''};
+  if(state.identify && data?.identify && state.identify!==data.identify)return {...state,phase:'unconfirmed',error:warning};
+  const next={...state,status,amount,identify:data?.identify||state.identify,elapsedMs:Math.max(0,now-state.startedAt),observedRunning:state.observedRunning||status===2};
+  if (status===3 || status===5) {
+    // 解锁晚到时，只有匹配的账单或本轮出水后的终态能解除看护。
+    if(state.lateUnlock && !state.observedRunning && !(state.identify && data.identify===state.identify))
+      return {...state,phase:'unconfirmed',error:warning};
+    return {...next,phase:'done',done:true,confirmed:true,error:''};
+  }
   if (status===6) return {...next,phase:'failed',error:'机器报告故障，请现场核对并联系官方客服。'};
-  if (state.stopAt!=null && (amount>state.amount || now-state.stopAt>=settleGap)) {
+  if (state.stopAt!=null && (state.lateUnlock || amount>state.amount || now-state.stopAt>=settleGap)) {
     return {...next,phase:'unconfirmed',error:warning};
   }
   if (state.stopAt==null && status===2) return {...next,phase:'running',error:''};

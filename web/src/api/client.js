@@ -88,10 +88,11 @@ function validDownloadUrl(url) {
   if (typeof url !== 'string') return false;
   const u = url.trim();
   if (!u || /\s/.test(u)) return false;
-  if (/^\//.test(u)) return true; // 同源相对下载路径（如 /v1/apk?v=...）
+  if (u.includes('\\')) return false;
+  if (/^\//.test(u)) return /^\/[^/]/.test(u);
   try {
     const p = new URL(u);
-    return (p.protocol === 'https:' || p.protocol === 'http:') && !!p.hostname;
+    return /^https?:\/\//i.test(u) && !!p.hostname && !p.username && !p.password;
   } catch {
     return false;
   }
@@ -125,7 +126,9 @@ export function decideClientUpdate(cfg, client) {
   if (level === 'force') {
     const urlOk = validDownloadUrl(url);
     const shaOk = HEX64_RE.test(sha256);
-    if (!urlOk || !shaOk) {
+    const meetsMin = posInt(latest.code)>=posInt(min.code) &&
+      (!minIsActive({version:min.version}) || (latest.version && compareVersion(latest.version,min.version)>=0));
+    if (!urlOk || !shaOk || !meetsMin) {
       level = 'soft';
       configInvalid = true;
       reason = 'force-config-invalid';
@@ -284,6 +287,42 @@ function makeId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${idCounter.toString(36)}_${h.toString(36)}`;
 }
 
+let nativeSerial=0;
+// 主壳将 __onHttpDone(key, raw) 同时转给 net 和此实例；未知或过期 key 返回 false。
+export function createNativeFetch(bridge,{defaultHeaders={}}={}) {
+  const pending=new Map();
+  function nativeFetch(url,{method='GET',body='',headers={},signal}={}) {
+    return new Promise((resolve,reject)=>{
+      const key=`api-${++nativeSerial}`;
+      const all={'Content-Type':'application/json',...defaultHeaders,...headers};
+      if(Object.entries(all).some(([k,v])=>/[\r\n:]/.test(k)||/[\r\n]/.test(v)))throw Error('请求头无效');
+      const lines=Object.entries(all).map(([k,v])=>`${k}: ${v}`).join('\n');
+      const timer=setTimeout(()=>cancel('TimeoutError'),30000);
+      function abort(){cancel('AbortError');}
+      function finish(raw,error){
+        pending.delete(key);clearTimeout(timer);signal?.removeEventListener('abort',abort);
+        if(error || !/^\d{3}\|/.test(raw))return reject(error||Error('原生网络请求失败'));
+        const status=Number(raw.slice(0,3)),text=raw.slice(4);
+        resolve({ok:status>=200&&status<300,status,headers:{get:()=>null},text:async()=>text,json:async()=>JSON.parse(text)});
+      }
+      function cancel(name){
+        finish('',Object.assign(Error('请求已终止'),{name}));
+        try{bridge.call('cancelHttp',key);}catch{}
+      }
+      if(signal?.aborted)return finish('',Object.assign(Error('请求已取消'),{name:'AbortError'}));
+      pending.set(key,finish);signal?.addEventListener('abort',abort,{once:true});
+      try{
+        if(!bridge.call('httpFetchAsync',key,String(url),method,body,all['Content-Type'],lines,'0').ok)finish('');
+      }catch(e){finish('',e);}
+    });
+  }
+  nativeFetch.handleHttpDone=(key,raw)=>{
+    const finish=pending.get(key);if(!finish)return false;
+    finish(String(raw));return true;
+  };
+  return nativeFetch;
+}
+
 function readHeader(headers, name) {
   if (!headers) return null;
   if (typeof headers.get === 'function') return headers.get(name);
@@ -404,13 +443,12 @@ export function createApiClient({
     const init = { method, headers: { ...headers }, signal: controller.signal };
     if (body !== undefined) init.body = body;
 
-    const fetchPromise = Promise.resolve().then(() => doFetch(url, init));
+    const fetchPromise = Promise.resolve().then(() => doFetch(url, init)).then(readResponse);
     // 防止超时后底层 fetch 迟到 reject 触发 unhandledRejection
     fetchPromise.catch(() => {});
 
-    let res;
     try {
-      res = await Promise.race([fetchPromise, timeoutPromise]);
+      return await Promise.race([fetchPromise, timeoutPromise]);
     } catch (e) {
       const isTimeout = timedOut || (e && (e.isTimeout === true || e.name === 'AbortError' && timedOut));
       return {
@@ -422,6 +460,9 @@ export function createApiClient({
       if (timer !== null) clearTimeout(timer);
     }
 
+  }
+
+  async function readResponse(res) {
     const status = Number(res && res.status) || 0;
     const okHttp = res && typeof res.ok === 'boolean'
       ? res.ok
@@ -436,7 +477,8 @@ export function createApiClient({
       } else if (res && typeof res.json === 'function') {
         data = await res.json();
       }
-    } catch {
+    } catch (e) {
+      if(!(e instanceof SyntaxError))throw e;
       parseFailed = true;
     }
 
@@ -829,6 +871,7 @@ export function createApiClient({
 
   return {
     getConfig,
+    getPhotos:({base}={})=>request({method:'GET',path:'/v1/photos',base}),
     getFeedbackList,
     submitFeedback,
     activate,

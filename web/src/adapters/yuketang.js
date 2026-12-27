@@ -50,12 +50,15 @@ export function createYuketang({storage}) {
     const base = `https://${frozen}`;
     async function api(path) {
       const o = JSON.parse(await read(net,base+path,{headers:'xtbz: ykt',cookieUrl:base+'/',referer:base+'/'}));
-      if (String(o.code ?? o.errcode) === '50000' || /UNAUTHENTICATED|未登录/.test(o.msg)) throw err(ERR.AUTH,'请重新登录雨课堂');
+      const code=String(o.errcode??o.code);
+      if (['50000','401002','10005'].includes(code) || /UNAUTHENTICATED|未登录/.test(o.msg)) throw err(ERR.AUTH,'请重新登录雨课堂');
+      if(['40000','80005'].includes(code))throw err(ERR.REJECTED,'请核对雨课堂登录区域');
       if (!(typeof o.success === 'boolean' ? o.success : String(o.errcode ?? o.code) === '0')) throw structure();
       return o.data;
     }
     try {
-      await api('/api/v3/user/basic-info');
+      const user=await api('/api/v3/user/basic-info');
+      if(!user||typeof user!=='object'||Array.isArray(user)||!Object.keys(user).length)throw structure();
       const live = await api('/api/v3/classroom/on-lesson-upcoming-exam');
       const {list} = await api('/v2/api/web/courses/list?identity=2');
       const result = await courses(list.map(x => {
@@ -88,5 +91,5 @@ export function createYuketang({storage}) {
       return result;
     } catch (e) { return failure(e); }
   }
-  return {id:'yuketang',host,region,regionEpoch:()=>epoch,setRegion,fetch};
+  return {id:'yuketang',host,hosts:[...regions.values()].map(h=>h+'.yuketang.cn'),domain:'yuketang.cn',region,regionEpoch:()=>epoch,setRegion,fetch};
 }

@@ -44,7 +44,7 @@ export function parseMatrix(html) {
     const label = text(cols.shift()).replace(/&ensp;|\s/g,'');
     if (!/^\d+$|^傍晚/.test(label)) continue;
     if (cols.length !== 7) return structure();
-    const flags = cols.map(c => occupied.test(c));
+    const flags = cols.map(c => occupied.test(c) ? true : /^(?:空闲|空|&nbsp;)?$/.test(text(c)) && !/\b(?:busy|unknown)\b/i.test(c) ? false : null);
     if (flags.includes(true)) marked = true;
     if (label.startsWith('傍晚')) room.bang = room.g['傍晚'] = flags;
     else room.g[+label] = flags;

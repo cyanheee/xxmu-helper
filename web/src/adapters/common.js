@@ -29,13 +29,14 @@ export async function courses(list, load, total = list.length) {
       const i = next++, c = list[i];
       try {
         if (stop) throw stop;
-        const { works, exams = [], partial } = await load(c);
-        courseResults[i] = { courseId:c.courseId, works, exams,
+        const { works, exams = [], partial,covered,authKind } = await load(c);
+        if(authKind)stop=err(authKind,'请重新登录');
+        courseResults[i] = { courseId:c.courseId,classid:c.classid,covered, works, exams,
           status:partial ? 'partial' : works.length + exams.length ? 'ok' : 'empty' };
       } catch (e) {
         const r = failure(e);
         if ([ERR.AUTH,ERR.CHALLENGE].includes(r.kind)) stop = r;
-        courseResults[i] = { courseId:c.courseId, works:[], exams:[], status:stop ? 'auth':'failed', ...r };
+        courseResults[i] = { courseId:c.courseId,classid:c.classid, works:[], exams:[], status:stop ? 'auth':'failed', ...r };
       }
     }
   }
@@ -44,7 +45,7 @@ export async function courses(list, load, total = list.length) {
   const works = [], exams = [];
   for (const c of courseResults) { works.push(...c.works); exams.push(...c.exams); }
   const coverage = { done, total, doneCourses:done, totalCourses:total };
-  if (total && !done && !works.length && !exams.length) {
+  if (total && !done && !works.length && !exams.length && !courseResults.some(c=>c.covered?.works||c.covered?.exams)) {
     const { kind,error } = stop || courseResults.find(c => c.kind) || structure();
     return { ok:false, kind,error, coverage,courseResults };
   }

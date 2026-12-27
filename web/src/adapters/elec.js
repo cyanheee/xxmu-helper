@@ -78,8 +78,12 @@ export function createElec({net,storage,account,clock={nowMs:Date.now}}) {
     }
     const r=await call(owner,'h5_getstuindexpage',{roomverify:rv,timestamp:stamp()});
     if(!r.ok) return r;
-    const b=r.value, mod=b.modlist?.[0]||b, odd=parseFloat(mod.odd);
-    if(!Number.isFinite(odd)||[mod.roomverify,b.roomverify].some(x=>x!=null&&x!==rv)) return err(ERR.STRUCTURE,'未能核对所选房间的电量，请重新查询');
+    const b=r.value, mod=b.modlist?.[0]||b, raw=mod.odd;
+    const odd=typeof raw==='number'?raw:typeof raw==='string'&&/^\d+(?:\.\d+)?$/.test(raw.trim())?Number(raw):NaN;
+    const ids={roomverify:rv,roomnum:sel.r,roomNum:sel.r,roomno:sel.r,zoneid:sel.z,buildid:sel.b,floorid:sel.f};
+    const fields=[mod,b].flatMap(x=>Object.keys(ids).filter(k=>x[k]!=null).map(k=>[k,x[k]]));
+    if(!Number.isFinite(odd)||odd<0||!fields.some(([k])=>k.startsWith('room'))||fields.some(([k,v])=>String(v)!==String(ids[k])))
+      return err(ERR.STRUCTURE,'未能核对所选房间的电量，请重新查询');
     if(rev!==revision) return err(ERR.STALE,'房间选择已变化');
     const data={room,odd,weekuselist:b.weekuselist||mod.weekuselist||[],at:clock.nowMs()};
     return {...storage.write(key(owner.user),data),...data};

@@ -253,7 +253,7 @@
     const out = [];
     const seen = {};
     blocks.forEach(function (text) {
-      parseOneText(text).forEach(function (e) {
+      parseTableText(text).forEach(function (e) {
         const key = e.course + '|' + e.start;
         if (seen[key]) return;
         seen[key] = 1;
@@ -265,10 +265,52 @@
 
 import { success, structure, read, failure } from './common.js';
 import { ERR, err } from '../core/result.js';
+function parseTableText(text){
+  const year=refYearOf(text), rows=[], rest=[];
+  let header=[];
+  for(const line of text.split('\n')){
+    if(!line.includes('|')){rest.push(line);continue;}
+    const cells=line.split('|').map(trim);
+    const date=cells.findIndex(s=>findDateTime(s)||findMdDateTime(s,year));
+    if(date<0){
+      if(cells.some(s=>/课程|科目/.test(s)))header=cells;
+      else rest.push(line);
+      continue;
+    }
+    const col=re=>header.findIndex(h=>re.test(h));
+    const name=col(/课程名称|科目|^课程$|课名/), location=col(/地点|考场|教室/), seat=col(/座位|座号/);
+    const course=cells[name]||cells.find((s,i)=>i!==date&&i!==location&&i!==seat&&s&&!/^\d+(?:\.\d+)?$/.test(s));
+    if(!course){rest.push(line);continue;}
+    const times=cells.filter((s,i)=>i===date||/\d{1,2}:\d{2}/.test(s));
+    const when=times.join(' '),dt=findDateTime(when)||findMdDateTime(when,year);
+    const [exam]=parseOneText(`${course} ${dt.date} ${when.slice(dt.index).replace(/^.*?(?=\d{1,2}:\d{2}|$)/,'')}`);
+    if(!exam){rest.push(line);continue;}
+    const other=cells.filter((s,i)=>s&&s!==course&&!times.includes(s)&&i!==seat&&!/^\d+(?:\.\d+)?$/.test(s));
+    rows.push({...exam,course,place:cells[location]??other[0]??'',seat:cells[seat]??(date<cells.length-1&&/^\d+$/.test(cells.at(-1))?cells.at(-1):'')});
+  }
+  return rows.concat(parseOneText(rest.join('\n')));
+}
+
 export function htmlToLines(html) {
-  return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,'')
-    .replace(/<br\b[^>]*>|<\/(tr|p|div)>/gi,'\n').replace(/<\/t[dh]>/gi,' | ')
-    .replace(/<[^>]*>|&(?:nbsp|ensp|emsp);/gi,' ').split(/\r?\n/).map(s=>s.replace(/\s+/g,' ').trim()).filter(Boolean).join('\n');
+  // 每层行独立收集单元格；内嵌单格地点作为外层的独立列。
+  const stack=[], lines=[];
+  let outside='';
+  const clean=s=>s.replace(/&(?:nbsp|ensp|emsp);|\s+/gi,' ').trim();
+  const flush=()=>{if(clean(outside))lines.push(clean(outside));outside='';};
+  const raw=html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  for(const token of raw.match(/<[^>]*>|[^<]+/g)||[]){
+    const row=stack.at(-1);
+    if(/^<tr\b/i.test(token)){flush();stack.push([]);}
+    else if(row&&/^<t[dh]\b/i.test(token))row.push('');
+    else if(row&&/^<\/tr\b/i.test(token)){
+      stack.pop();const cells=row.map(clean),parent=stack.at(-1);
+      if(parent&&cells.length===1){if(parent.at(-1))parent.push('');parent[parent.length-1]=cells[0];}
+      else lines.push(cells.join(' | '));
+    }else if(row?.length)row[row.length-1]+=token.startsWith('<')?' ':token;
+    else if(/^<(?:br\b|\/(?:p|div)\b)/i.test(token))flush();
+    else if(!token.startsWith('<'))outside+=token;
+  }
+  flush();return lines.join('\n');
 }
 export function validReport(url) {
   try {
@@ -308,5 +350,7 @@ export function createXiqueer({storage,clock={nowMs:Date.now}}) {
     } catch(e) { return failure(e); }
   }
   return {id:'xiqueer',status,saveUrl,importSnapshot:parse,fetch,canAuto:()=>!!status().url,
+    hosts:['qgjw.hamu.edu.cn','qgjw.xxmu.edu.cn'],
+    importToHub(hub,input,meta={}){const r=parse(input,true,meta.term);return r.ok?hub.commitManual('xiqueer',r,meta):r;},
     onLogout(){revision++;storage.remove('xq_auto');storage.remove('xq_meta');}};
 }

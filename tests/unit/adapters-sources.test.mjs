@@ -78,7 +78,7 @@ for(const cap of [false,true]) test('雨课堂分页冻结区域，达到上限 
   let pages=0;
   const r=await y.fetch({syncedAt:0,net:{request:async url=>{
     hosts.add(new URL(url).hostname);y.setRegion('standard');
-    let data={};
+    let data={id:42};
     if(url.includes('upcoming')) data={upcomingExam:[]};
     if(url.includes('courses/list')) data={list:[{classroom_id:42}]};
     if(url.includes('learn/')) data={activities:Array.from({length:++pages===1||cap?50:1},(_,i)=>({title:'习题',id:pages*100+i}))};
@@ -114,6 +114,37 @@ for(const fail of [false,true]) test('知到 11 门翻页并发与确空，单�
 });
 
 const tr=(...cells)=>'<tr>'+cells.map(c=>`<td>${c}</td>`).join('')+'</tr>';
+import {mergeGrades} from '../../web/src/domain/grades.js';
+import {readFileSync} from 'node:fs';
+test('同名异码成绩合并',()=>{
+  const {list}=parseGradesHtml(tr('课程代码','课程名称','成绩')+tr('01','甲','80')+tr('02','甲','90'));
+  assert.deepEqual(mergeGrades([],list).list.map(g=>g.courseCode),['01','02']);
+});
+test('知到回放原生 FIND_JS 嵌套重复四列表',()=>{
+  const src=readFileSync(new URL('../../android/src/com/xxmu/helper/WebActivity.java',import.meta.url),'utf8').split('String FIND_JS =')[1].split('"return o})()"')[0];
+  const js=src.match(/"(?:\\.|[^"\\])*"/g).map(JSON.parse).join('')+'return o})()';
+  for(const label of ['开始时间','发布时间']){
+    const rows=[`课程名称\t作业名称\t${label}\t截止时间`,'课程甲\t练习一\t2026-12-29 08:00\t2027-01-02 18:30'];
+    const location={href:'about:blank'},document={body:{innerText:rows.join('\n')},getElementsByTagName:t=>(t==='tr'?rows:t==='table'?[rows.join('\n')]:[]).map(innerText=>({innerText}))};
+    const frame={location,document},snap=Function('window','document','location','return '+js)({frames:[{...frame,frames:[frame]}]},null,location);
+    assert.deepEqual(parseSnapshotTables(snap).works.map(x=>x.end),['2027-01-02 18:30']);
+  }
+});
+test('喜鹊学分、嵌套地点、换行时段',()=>{
+  const time='2027-01-02 09:00-10:00';
+  for(const html of [tr('1','课程甲','2.0',time,'一教101','23'),tr('课程甲','<table>'+tr('一教101')+'</table>',time,'23'),tr('课程名称','考试时间','考场','座位号')+tr('课程甲','2027-01-02<br>09:00<br>10:00','一教101','23')]){
+    const [x]=parseCapture(htmlToLines(html));assert.deepEqual([x.course,x.place,x.seat,x.end],['课程甲','一教101','23','2027-01-02 10:00']);
+  }
+});
+test('空教室混合标记',()=>{
+  const g=parseMatrix(matrix('class=red').replace('课</td><td></td>','课</td><td class=busy>课</td>')).rooms[0].g[1];
+  assert.equal(judgeRoomStatus(g,[1,2]),'unknown');assert.equal(judgeRoomStatus(g,[0,1]),'occupied');
+});
+test('雨课堂探测业务码、空用户与成功标记',async()=>{
+  for(const [reply,kind] of [[{success:true,data:{}},ERR.STRUCTURE],[{code:40000},ERR.REJECTED],[{code:80005},ERR.REJECTED],[{code:50000},ERR.AUTH],[{success:true,data:{id:1}},ERR.NETWORK]]){
+    let calls=0;const r=await createYuketang({storage:store()}).fetch({net:{request:async(u,o)=>{assert.equal(o.headers,'xtbz: ykt');return calls++?err(ERR.NETWORK,'断网'):ok(reply);}}});assert.equal(r.kind,kind);assert.equal(calls,kind===ERR.NETWORK?2:1);
+  }
+});
 const report='2026-2027学年第一学期<br>'+tr('课程甲','1月5日 09:00')+tr('课程乙','2027-01-06 23:00','2027-01-07 01:00');
 test('喜鹊真实去标签保留行及一月份年份',()=>{
   const list=parseCapture(htmlToLines(report));

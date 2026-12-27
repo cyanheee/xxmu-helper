@@ -1,6 +1,6 @@
 import {ERR,err} from '../core/result.js';
 
-export function createWiki({storage,Photos,Feedback,bus,clock={nowMs:Date.now}}) {
+export function createWiki({storage,api,Photos=api,Feedback=api,bus,clock={nowMs:Date.now}}) {
   let visible=false;
   function channel(name,api) {
     const key='wiki_'+name;
@@ -14,7 +14,9 @@ export function createWiki({storage,Photos,Feedback,bus,clock={nowMs:Date.now}})
       if(flight) return flight;
       if(!force && clock.nowMs()<next){schedule();return Promise.resolve(state());}
       clearTimeout(timer);
-      flight=Promise.resolve().then(()=>api.list()).then(r=>{
+      const loader=api?.list??api?.[name==='photos'?'getPhotos':'getFeedbackList'];
+      if(typeof loader!=='function'){error='暂未连接此内容服务';return Promise.resolve(state());}
+      flight=Promise.resolve().then(()=>loader.call(api)).then(r=>{
         const data=r.rows??r.list;
         if(!r.ok||!Array.isArray(data)) throw Error();
         rows=data; failures=0; error=''; next=clock.nowMs()+60000;

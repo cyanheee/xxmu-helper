@@ -56,13 +56,22 @@ export async function fetchChaoxing({net}) {
     return await courses(list, async c => {
       const params = new URLSearchParams({courseid:c.courseId,clazzid:c.classid,vc:1,cpi:c.cpi});
       c.url = `${host}/visit/stucoursemiddle?${params}`;
-      const html = await get(c.url), result = { works:[],exams:[] };
+      const html = await get(c.url), result = { works:[],exams:[],covered:{works:false,exams:false} };
+      const failed=new Set();let error;
       const links = html.match(/(?:data|href)\s*=\s*['"]\/(?:work\/getAllWork|exam-ans\/exam\/test)\?[^'"]+/gi);
       if (!links) throw structure();
       for (const link of new Set(links)) {
         const path = link.slice(link.indexOf('/')).replace(/&amp;/g,'&'), exam = path.startsWith('/exam');
-        result[exam?'exams':'works'] = parseList(await get(host+path,c.url),c,exam);
+        const field=exam?'exams':'works';
+        try {
+          result[field].push(...parseList(await get(host+path,c.url),c,exam));
+          result.covered[field]=!failed.has(field);
+        } catch(e){
+          error=e;failed.add(field);result.partial=true;result.covered[field]=false;
+          if([ERR.AUTH,ERR.CHALLENGE].includes(e?.kind)){result.authKind=e.kind;break;}
+        }
       }
+      if(error && !Object.values(result.covered).some(Boolean))throw error;
       return result;
     });
   } catch (e) { return failure(e); }
@@ -70,6 +79,7 @@ export async function fetchChaoxing({net}) {
 export function createChaoxing({bridge,clock={nowMs:Date.now}}) {
   let verified = -Infinity, epoch=0;
   return { id:'chaoxing',host:'mooc1.chaoxing.com',domain:'chaoxing.com', gapMs:1800000,
+    hosts:['mooc1','mooc1-api','passport2','i'].map(h=>h+'.chaoxing.com'),
     loggedIn:() => !!bridge.call('hasCookieFor',host+'/').value || (clock.nowMs() >= verified && clock.nowMs()-verified < 1800000),
     onLogout:() => { epoch++; verified = -Infinity; },
     async fetch(ctx) {

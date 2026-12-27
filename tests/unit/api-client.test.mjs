@@ -69,6 +69,27 @@ test('compareVersion 点分元组比较：补丁位、位数不齐、前导 v', 
   assert.equal(compareVersion('2.0.0', '2.0.1'), -1);
 });
 
+test('安装包必须同时达到两项最低版本',()=>{
+  for(const latest of [{code:2,version:'6'},{code:6,version:'2'}]){
+    const d=decideClientUpdate({enforceVer:true,min:{code:5,version:'5'},latest:{...latest,url:'/apk',sha256:'a'.repeat(64)}},{code:1});
+    assert.equal(d.level,'soft');assert.equal(d.configInvalid,true);
+  }
+});
+test('响应头后正文挂起仍受超时限制',async()=>{
+  let release;const text=new Promise(r=>release=r);
+  const {client}=clientWith(()=>({ok:true,status:200,text:()=>text}),{timeoutMs:20});
+  const result=await Promise.race([client.getConfig(),new Promise(r=>setTimeout(()=>r({}),300))]);
+  release('{"ok":true}');assert.equal(result.ok,false);
+});
+test('原生异步传输保留自定义头、正文及取消代次',async()=>{
+  const {createNativeFetch}=await import('../../web/src/api/client.js');const calls=[];
+  const f=createNativeFetch({call(...args){calls.push(args);return {ok:true};}},{defaultHeaders:{Authorization:'Bearer test'}});
+  const p=f('https://example.test',{method:'POST',body:'{}',headers:{'Idempotency-Key':'abc'}});
+  const [name,key,,,body,ct,h]=calls[0];assert.equal(name,'httpFetchAsync');assert.equal(body,'{}');assert.match(ct,/json/);assert.match(h,/Authorization: Bearer test/);assert.match(h,/Idempotency-Key: abc/);
+  assert.ok(f.handleHttpDone(key,'201|{"x":1}'));assert.deepEqual(await (await p).json(),{x:1});
+  const ac=new AbortController(),q=f('https://example.test',{signal:ac.signal});ac.abort();await assert.rejects(q,{name:'AbortError'});
+  assert.deepEqual(calls[2],['cancelHttp',calls[1][1]]);assert.equal(f.handleHttpDone(calls[1][1],'200|'),false);
+});
 test('decideClientUpdate: enforceVer 严格布尔 true 且低于 min 才强更', () => {
   const cfg = {
     enforceVer: true,

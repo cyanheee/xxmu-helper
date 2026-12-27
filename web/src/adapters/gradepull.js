@@ -53,7 +53,7 @@ export function parseGradesHtml(html,{scoreColumn,normalizeTerm=normalizeTermKey
       if (!score) return {...structure(),ambiguousColumns:true,candidates,list:[]};
       cols = {name,score:score.index,code:find(/课程(号|编号|代码)|课号/),credit:find(/^学分$/),term:find(/学期/),teacher:find(/教师|老师|任课/)};
     } else if (cols && row[cols.name] && !/^(合计|总计|平均|小计|备注|说明)/.test(row[cols.name]) && (row[cols.score] || row[cols.credit])) {
-      list.push({name:row[cols.name],code:row[cols.code]||'',score:row[cols.score]||null,credit:Math.abs(+row[cols.credit])||0,
+      list.push({name:row[cols.name],code:row[cols.code]||'',courseCode:row[cols.code]||'',score:row[cols.score]||null,credit:Math.abs(+row[cols.credit])||0,
         teacher:row[cols.teacher]||'',term:row[cols.term]||'',termKey:normalizeTerm(row[cols.term]||'')});
     }
   }

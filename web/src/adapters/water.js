@@ -46,10 +46,10 @@ let serial=0;
 export function createWaterController({net,storage,bus,clock={nowMs:Date.now},settleGap=8000,nearby,decodeQr}) {
   const now=()=>clock.nowMs();
   const devices=()=>storage.read('water_devs',[],Array.isArray).value;
-  async function call(path,params,priority=1) {
+  async function call(path,params,priority=1,options={}) {
     const body=kv({...params,token:storage.readRaw('water_token')||''});
     const headers='uid: '+(storage.readRaw('water_uid')||'')+'\nphoneBrand: '+brand();
-    const raw=await read(net,BASE+path,{method:'POST',body,headers,priority,multipart:path==='goods/water/unlock',ct:'application/x-www-form-urlencoded'});
+    const raw=await read(net,BASE+path,{method:'POST',body,headers,priority,multipart:path==='goods/water/unlock',ct:'application/x-www-form-urlencoded',...options});
     const j=JSON.parse(raw);
     if (j?.code!==0) throw err(ERR.REJECTED,j?.msg||j?.message||'饮水平台暂时无法处理');
     return j.data;
@@ -100,7 +100,7 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
 
   const restored=restoreSessions(storage);
   let state=restored.shift() || {phase:'idle'}, hidden=false, timer,guard, generation=0, disposed=false;
-  const live=()=>!disposed && ['unlocking','running','stopping','unconfirmed'].includes(state.phase);
+  const live=()=>!disposed && ['unlocking','running','stopping','unconfirmed','failed'].includes(state.phase);
   function valid(id,g) {
     return live() && state.sessionId===id && generation===g && restoreSessions(storage)[0]?.sessionId===id;
   }
@@ -130,18 +130,32 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
       if(valid(sessionId,g)) stop();
     },Math.max(0,startedAt+guardSec*1000-now()));
   }
-  let checking,stopping;
+  let checking,stopping,opening;
+  async function checkOthers(id,g){
+    await Promise.all(restored.map(async s=>{
+      let next;
+      try { next=observeWater(s,await call('goods/shower/sync',{skuId:s.outletId},90),now(),settleGap); }
+      catch {next={...s,phase:'unconfirmed',error:warning};}
+      const i=restored.indexOf(s);
+      if(i>=0 && valid(id,g)) restored.splice(i,1,...(next.confirmed?[]:[next]));
+    }));
+  }
   function poll() {
-    if (!live()) return Promise.resolve(state);
+    if (!live() || opening || stopping) return Promise.resolve(state);
     if (checking) return checking;
     clearTimeout(timer);
     const {sessionId,outletId}=state, g=generation;
-    checking=call('goods/shower/sync',{skuId:outletId},90).then(data=>{
+    checking=Promise.all([call('goods/shower/sync',{skuId:outletId},90).catch(()=>null),checkOthers(sessionId,g)]).then(([data])=>{
+      if(!data)throw Error();
       if (valid(sessionId,g)) publish(observeWater(state,data,now(),settleGap));
     }).catch(()=>{
       if (valid(sessionId,g)) publish({...state,phase:'unconfirmed',error:warning});
     }).then(()=>{
-      if (generation===g) { checking=null; schedule(); }
+      if (generation===g) {
+        checking=null;
+        if(state.confirmed && restored.length){state=restored.shift();generation++;arm();}
+        schedule();
+      }
     }).then(()=>state);
     return checking;
   }
@@ -151,8 +165,12 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
     if (!valid(sessionId,generation)) return Promise.resolve(state);
     const g=++generation;
     clearTimeout(timer); clearTimeout(guard); checking=null;
-    publish({...state,phase:'stopping',stopAt:now(),error:warning});
-    stopping=call('goods/endWater',{goodsId:deviceId},100).catch(()=>{
+    if(opening && !opening.sent){
+      opening.controller.abort();opening=null;
+      return Promise.resolve(publish({...state,phase:'idle',error:''}));
+    }
+    publish({...state,phase:opening?'unconfirmed':'stopping',lateUnlock:!!opening||state.lateUnlock,stopAt:now(),error:warning});
+    stopping=call('goods/endWater',{goodsId:deviceId},100,{emergency:true}).catch(()=>{
       if(valid(sessionId,g)) publish({...state,phase:'unconfirmed',error:warning});
     }).then(()=>{
       if (g!==generation) return state;
@@ -172,11 +190,19 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
     if (generation!==g || disposed) return err(ERR.STALE,'机器选择已变化');
     if (!current || current.id!==dev.id || !current.functions?.some(f=>f.id===String(outletId))) return err('need_reselect','请重新选择机器和出水口');
     const sessionId=`${now()}:${++serial}`;
+    const op=opening={sessionId,controller:new AbortController(),sent:!net.tracksDispatch};
     publish({sessionId,deviceId:dev.id,outletId:String(outletId),phase:'unlocking',guardSec,startedAt:now(),elapsedMs:0,status:0,amount:0,done:false,confirmed:false,error:''});
-    if (!valid(sessionId,g)) return publish({...state,phase:'error',error:'无法保存看护记录，已取消解锁'});
+    if (!valid(sessionId,g)) {
+      if(opening!==op)return state;
+      opening=null;return publish({...state,phase:'error',error:'无法保存看护记录，已取消解锁'});
+    }
     arm();
     try {
-      const reply=await call('goods/water/unlock',{skuId:outletId,forbiddenPromotionTypes:''},80);
+      op.promise=call('goods/water/unlock',{skuId:outletId,forbiddenPromotionTypes:''},80,{
+        signal:op.controller.signal,onDispatch:()=>{op.sent=true;}
+      });
+      const reply=await op.promise;
+      if(reply?.identify && state.sessionId===sessionId && live())publish({...state,identify:reply.identify});
       const msgId=reply?.msgId||reply?.id;
       for (let i=0;msgId && i<15 && valid(sessionId,g);i++) {
         const msg=await call('machine/msg/sync',{msgId},80);
@@ -190,6 +216,11 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
     } catch(e) {
       if (valid(sessionId,g) && e.kind===ERR.REJECTED && !e.meta?.uncertain) {
         publish({...state,phase:'unconfirmed',error:e.error+'。'+warning}); schedule(); return state;
+      }
+    } finally {
+      if(opening===op){
+        opening=null;
+        if(generation!==g && valid(sessionId,generation))await poll();
       }
     }
     if (valid(sessionId,g)) { publish({...state,phase:'unconfirmed',error:warning}); schedule(); }
@@ -227,6 +258,6 @@ export function createWaterController({net,storage,bus,clock={nowMs:Date.now},se
     unbind:id=>!live() && storage.write('water_devs',devices().filter(d=>d.id!==id)),
     estimate:mlPerSec=>state.phase==='running' && mlPerSec>0 ? Math.round(mlPerSec*(now()-state.startedAt)/1000) : null,
     sendCode:phone=>/^1\d{10}$/.test(phone)?call('common/sms/sendCode',{phone,template:'reg'}):err(ERR.REJECTED,'手机号格式不对'),
-    logout(){if(live()) return false; storage.remove('water_token'); storage.remove('water_uid'); return true;},
+    logout(){if(live()||restoreSessions(storage).length) return false; storage.remove('water_token'); storage.remove('water_uid'); return true;},
     dispose(){disposed=true;generation++;clearTimeout(timer);clearTimeout(guard);off.forEach(f=>f?.());}};
 }
