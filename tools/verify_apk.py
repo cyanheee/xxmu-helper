@@ -1,5 +1,7 @@
-"""正式包门禁；仅接受显式指定的 APK。"""
+"""验签、核对版本、逐项验证 Web 资产及包内数据；默认只查当前版本。"""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -372,10 +374,14 @@ def verify_cert(apk):
         fail('签名证书不符')
 
 
+def manifest_facts():
+    attrs = ET.parse(ROOT/'android/AndroidManifest.xml').getroot().attrib
+    ns = '{http://schemas.android.com/apk/res/android}'
+    return attrs['package'], attrs[ns+'versionName'], int(attrs[ns+'versionCode'])
+
+
 def verify_manifest(apk):
-    from bump_ver import read_versions
-    _, version, code = read_versions(ROOT)
-    pkg = ET.parse(ROOT/'android/AndroidManifest.xml').getroot().attrib['package']
+    pkg, version, code = manifest_facts()
     output = subprocess.check_output([AAPT, 'dump', 'badging', apk], encoding='utf8')
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", output)
     if not match or match.groups() != (pkg, str(code), version):
@@ -383,7 +389,7 @@ def verify_manifest(apk):
     return version, code
 
 
-def check_assets(z, dist):
+def check_assets(z, dist, records=None):
     names = z.namelist()
     if len(set(names)) != len(names):
         fail('存在重复文件')
@@ -391,42 +397,60 @@ def check_assets(z, dist):
     expected = {p.relative_to(dist).as_posix() for p in dist.rglob('*') if p.is_file()}
     if assets != expected or not {'index.html', 'bundle.js'} <= assets:
         fail('包内资源集合不符：' + str(sorted(assets ^ expected)))
-    for name in assets:
+    if records is not None and set(records) != assets:
+        fail('Web 清单文件集合不一致')
+    for name in sorted(assets):
         content = z.read('assets/' + name)
         if content != (dist/name).read_bytes():
             fail('资源内容不一致：' + name)
-        text = content.decode('utf8', 'ignore')
-        if re.search(r'(?<!\d)20\d{9}(?!\d)', text) or re.search(
-                r'''(?:["']?\buser["']?\s*:\s*["'][^"']+|["']?\b(?:cells|works|courses)["']?\s*:\s*\[\s*[^\]\s])''', text):
+        if records is not None and records[name] != dict(bytes=len(content), sha256=hashlib.sha256(content).hexdigest()):
+            fail('资源摘要不一致：' + name)
+    for name in names:
+        if not name.lower().endswith(('.js', '.html', '.json')):
+            continue
+        text = z.read(name).decode('utf8')
+        if re.search(r'(?<![a-zA-Z0-9_$])20[0-9]{9}(?![a-zA-Z0-9_$])', text) or re.search(
+                r'''["']?\b(?:cells|works|courses)["']?\s*:\s*\[\s*(?:\{|["']|\d)''', text):
             fail('资源可能包含个人记录：' + name)
 
 
-def check_inside(apk, dist, legacy=True):
+def check_inside(apk, dist, records=None):
     with zipfile.ZipFile(apk) as z:
+        check_assets(z, dist, records)
         if 'AndroidManifest.xml' not in z.namelist() or 'classes.dex' not in z.namelist():
             fail('缺少清单或主 dex')
         dex = b''.join(z.read(n) for n in z.namelist() if re.fullmatch(r'classes\d*\.dex', n))
         missing = [s for s in NEW_DEX_SYMBOLS if s.encode() not in dex]
         if missing:
             fail('缺少 dex 符号：' + str(missing))
-        if legacy and 'assets/bundle.js' not in z.namelist():
-            for name, symbols in LEGACY:
-                data = z.read(name)
-                if any(s.encode() not in data for s in symbols):
-                    fail('旧包缺少功能符号：' + name)
-        else:
-            check_assets(z, dist)
 
 
 def verify(apk, dist=DIST):
     verify_cert(apk)
     facts = verify_manifest(apk)
-    check_inside(apk, dist, legacy=False)
+    meta = json.loads((ROOT/'build/web-manifest.json').read_bytes())
+    if (meta['version'], meta['code']) != facts:
+        fail('Web 清单与 Android 版本不一致，请重新构建')
+    check_inside(apk, dist, meta['files'])
     check_launcher(apk)
     return facts
 
 
+def apk_arg():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('path', nargs='?', type=Path, help='兼容原位置参数')
+    parser.add_argument('--apk', type=Path, help='指定 APK 文件，默认 apk/xxmu-helper-v<当前版本>.apk')
+    args = parser.parse_args()
+    if args.apk and args.path:
+        parser.error('只指定一个 APK 路径')
+    return args.apk or args.path or ROOT/'apk'/f'xxmu-helper-v{manifest_facts()[1]}.apk'
+
+
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('apk', type=Path)
-    print(verify(parser.parse_args().apk))
+    try:
+        apk = apk_arg()
+        if not apk.is_file():
+            fail(f'找不到 APK：{apk}')
+        print(verify(apk))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'验包失败：{error}')

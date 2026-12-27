@@ -1,5 +1,5 @@
 name: quality
-on: [push, pull_request]
+"on": [push, pull_request]
 permissions:
   contents: read
 jobs:
@@ -11,19 +11,17 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '26'
+          node-version: '24'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - if: hashFiles('package-lock.json') != ''
-        run: npm ci
-      - run: node tools/build_worker.mjs --check
+      - run: npm ci
+      - run: node tools/check_web.js
+      - run: node tools/build_worker.mjs --check && node tools/build_web.mjs
       - run: node --test "tests/unit/**/*.test.mjs"
+      - run: node tests/contract/verify_host_contract.mjs web
       - run: python -B tools/test_pipeline_safety.py
+      - run: python -B tools/test_build_gate.py
       - run: python -B tools/scan_secrets.py
       # 本机 SDK 门禁：配置 SDK 33、JDK 17、私有签名后运行 python tools/build_apk.py，
       # 其中 javac 编译真实 Java 源码，验签和包内检查通过才交付。禁止向 PR 注入签名凭据。
