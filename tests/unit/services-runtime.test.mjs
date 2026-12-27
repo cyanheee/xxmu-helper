@@ -111,9 +111,9 @@ test('空响应必须明确确空',async()=>{
   assert.equal((await refresh()).kind,ERR.STRUCTURE);assert.equal(hub.live().total,2);
   state.result.emptyConfirmed=true;await refresh();assert.equal(hub.live().total,0);
 });
-test('零导入时间触发自动补刷',async()=>{
+test('零导入时间按本地提交时间计算新鲜度',async()=>{
   const {hub,state,refresh}=source();state.result={...good,syncedAt:0};await refresh();assert.equal(hub.status()[0].synced_at,0);
-  await hub.auto();assert.equal(state.calls,2);
+  assert.equal((await hub.auto()).skipped[0].reason,'fresh');assert.equal(state.calls,1);
 });
 test('失败退避按分钟递增',async()=>{
   const {hub,state,clock}=source();state.result=err(ERR.NETWORK,'网络断开');
@@ -155,7 +155,7 @@ test('文案变化 ID 不变，槽位改变 ID 改变',()=>{
 });
 function plan(maxAlarms){
   const payloads=[],data={items:[{id:1,dueMs:base-60000}]};
-  const e=env({applyReminderPlan(raw){const p=JSON.parse(raw);payloads.push(p);return JSON.stringify({ok:true,scheduled:p.items.length,failed:0});}});
+  const e=env({applyReminderPlan(raw){const p=JSON.parse(raw);payloads.push(p);if(p.items.length>500)throw Error();return JSON.stringify({ok:true,scheduled:p.items.length,failed:0});}});
   return {...e,data,payloads,service:createReminderService({...e,maxAlarms,calendarAdapter:()=>data})};
 }
 test('补发重绘 20 秒不漂移，过点不补第二次',()=>{
@@ -171,18 +171,104 @@ test('超限披露并保留考试',()=>{
   const {service,payloads,data}=plan(1);data.items.push({id:2,kind:'exam',startMs:base+1});
   assert.equal(service.apply().capped,1);assert.equal(payloads[0].items[0].type,'exam');
 });
-test('超过 200 条完整下发',()=>assert.equal(plan().service.apply({items:Array.from({length:260},(_,id)=>({id,dueMs:base+1}))}).scheduled,260));
+for(const n of [200,201,260,400,401,500,501])test(`原生容量 ${n}`,()=>{
+  const r=plan().service.apply({items:Array.from({length:n},(_,id)=>({id,dueMs:base+1}))});
+  assert.equal(r.scheduled,Math.min(n,500));assert.equal(r.scheduledTarget,r.scheduled);assert.equal(r.capped,n-r.scheduled);
+});
+import {applyOps} from '../../web/src/domain/lesson-cmd.js';
+test('非周一开学，真实改课实例和多周课程分段、跨午夜',()=>{
+  const cal={startDate:'2026-09-09',totalWeeks:20,termId:'2026-2027-1'};
+  const {instances}=applyOps([course],[],cal);
+  for(const courses of [instances,[course]]){
+    const data={...input,...cal,courses,nowMs:0,times:['08:00~08:45','','23:30~00:15']};
+    assert.equal(buildDesiredEvents(data).length,6);
+    const r=buildIcs(data);assert.match(r.text,/DTEND:20260915T001500/);assert.match(r.text,/DTSTART:20260914T080000/);
+  }
+});
+test('转换全失败拒绝空计划，确认空表可以撤销',()=>{
+  const {service,payloads}=plan();
+  for(const data of [{courses:[course]},{items:[{name:'甲'}]}]){
+    const r=service.apply(data);assert.equal(r.kind,'structure');assert.ok(r.skipped);assert.equal(buildIcs(data).kind,'structure');
+  }
+  assert.equal(payloads.length,0);service.apply({items:[],emptyConfirmed:true});assert.equal(payloads.length,1);
+});
+test('课程换序后教师对应 UID 不变，非零 UTC 时间',()=>{
+  const courses=['甲','乙'].map(teacher=>({...course,teacher}));
+  const ids=()=>buildIcs({...input,courses,nowMs:1799999999123}).text.split('BEGIN:VEVENT').filter(s=>s.includes('DESCRIPTION:甲')).map(s=>s.match(/UID:.+/)[0]);
+  const a=ids();courses.reverse();assert.deepEqual(ids(),a);assert.match(buildIcs({...input,nowMs:1799999999123}).text,/DTSTAMP:20270115T075959Z/);
+});
+test('空外部编号、秒毫秒和原生字段',()=>{
+  const {service,payloads}=plan(),due=base+600000;
+  const items=[{title:'甲',dueAt:due},{title:'乙',dueAt:due/1000},{title:'考',type:'exam',startAt:due/1000}].map(x=>({...x,externalId:''}));
+  const data={items,courses:[{startMs:due,endMs:due+60000,room:'一教'}],settings:{courseLeadMinutes:5}};
+  assert.equal(buildIcs(data).count,4);assert.equal(service.apply(data).scheduled,4);
+  const list=payloads[0].items;assert.ok(list.every(x=>x.due===due && x.tab===(x.type==='class'?'kb':'learn')));
+  assert.equal(list[0].mins,5);assert.equal(list[0].room,'一教');assert.deepEqual(list.map(x=>x.type).sort(),['class','exam','hw','hw']);
+});
+test('同课无编号作业独立，兼容仅开始时间',()=>{
+  const works=['甲','乙','丙'].map((title,i)=>({title,courseId:'1',externalId:'',...{0:{start_ts:base/1000},1:{end_ts:base/1000},2:{end:base}}[i]}));
+  assert.equal(buildDesiredEvents({works,nowMs:0}).length,3);assert.equal(buildIcs({works}).count,3);
+});
+test('部分失败只记成功 ID，失败项可补发',()=>{
+  const batches=[],e=env({applyReminderPlan(raw){const {items}=JSON.parse(raw);batches.push(items);return JSON.stringify({scheduled:1,failed:1,scheduledIds:[items[0]?.id]});}});
+  const s=createReminderService(e),data={items:[1,2].map(id=>({id,dueMs:base-1}))};s.apply(data);e.clock.at+=31000;s.apply(data);
+  assert.deepEqual(batches[1].map(x=>x.id),[batches[0][1].id]);
+});
 test('待办新增与勾选经总线防抖，空计划清理',async()=>{
   const {bus,data,payloads}=plan();data.items=[];data.todos=[{id:1,due:'2030-01-01'}];
   for(const done of [false,true]){
     data.todos[0].done=done;bus.emit(TOPICS.TODO_CHANGED);bus.emit(TOPICS.TODO_CHANGED);
     await new Promise(resolve=>setTimeout(resolve,350));
   }
+  assert.deepEqual(payloads.map(p=>p.items.length),[1]);
+  data.todos=[];data.emptyConfirmed=true;bus.emit(TOPICS.TODO_CHANGED);
+  await new Promise(resolve=>setTimeout(resolve,350));
   assert.deepEqual(payloads.map(p=>p.items.length),[1,0]);
 });
 test('旧壳计划构造异常不先取消',()=>{
   let n=0;const e=env({cancelReminders(){n++;},scheduleReminders(){return 0;}});
-  const s=createReminderService({...e,calendarAdapter(){throw Error();}});assert.equal(s.apply().ok,false);assert.equal(n,0);s.apply({});assert.equal(n,1);
+  const s=createReminderService({...e,calendarAdapter(){throw Error();}});assert.equal(s.apply().ok,false);assert.equal(n,0);s.apply({});assert.equal(n,0);s.apply({emptyConfirmed:true});assert.equal(n,1);
+});
+import {createChaoxing} from '../../web/src/adapters/chaoxing.js';
+test('同课两班按班级和类别保留未覆盖数据',async()=>{
+  const e=env({hasCookieFor:()=>true});let round=0;
+  const net={round:()=>({async request(url){
+    if(url.includes('backclazzdata'))return {ok:true,body:JSON.stringify({result:1,channelList:[1,2].map(id=>({content:{id,course:{data:[{id:7,name:'甲'}]}}}))})};
+    const id=new URL(url).searchParams.get('clazzid');
+    if(round&&id==='2')return err(ERR.TIMEOUT,'超时');
+    if(url.includes('middle'))return {ok:true,body:`<a href='/work/getAllWork?clazzid=${id}'>`+(round?'':`<a href='/exam-ans/exam/test?clazzid=${id}'>`)};
+    return {ok:true,body:url.includes('exam')?'<li><a examid=1>考试</a></li>':round===2?'暂无作业':`<li><a workid=1>作业${round}</a></li>`};
+  }})};
+  const hub=createSourceHub({...e,account:{get:()=>({})},net});const s=hub.define(createChaoxing(e));
+  await s.refresh();assert.equal(hub.live().total,4);round++;await s.refresh();
+  assert.deepEqual(hub.live().works.map(x=>x.name),['作业1','作业0']);assert.ok(hub.live().works[1].stale);
+  assert.equal(hub.live().exams.length,2);round++;await s.refresh();assert.equal(hub.live().total,3);
+});
+test('重新绑定与手刷解除所有主机封锁',async()=>{
+  const e=env(),hosts=new Set(),net={round:()=>({}),resume:h=>hosts.delete(h)};
+  const hub=createSourceHub({...e,account:{get:()=>({})},net});let result=good;
+  const s=hub.define({...createChaoxing(e),loggedIn:()=>true,fetch:()=>result});
+  for(const bind of [true,false]){
+    hosts.add('mooc1-api.chaoxing.com');result=err(ERR.AUTH,'登录');await s.refresh();result=good;
+    if(bind)hub.bind(s.id);else await s.refresh();assert.equal(hosts.size,0);assert.equal(hub.status()[0].nextRetryAt,0);
+    e.clock.at+=2000000;assert.equal((await hub.auto()).results[0].ok,true);
+  }
+});
+test('退出清域失败重启仍锁定，旧式回调与间隔兼容',async()=>{
+  const e=env({clearCookieForDomain:()=>false});let calls=0,progress,logout=0;
+  function open(){const hub=createSourceHub({...e,account:{get:()=>({})},net:{round:()=>({})}});
+    hub.define({id:'s',host:'a.test',gapMs:600,loggedIn:()=>true,logout(){logout++;},fetch(step){calls++;step('读取');return good;}});return hub;}
+  let h=open();assert.equal((await h.refresh('s',x=>progress=x)).ok,true);assert.equal(progress,'读取');e.clock.at+=1000;await h.auto();assert.equal(calls,1);
+  assert.equal(h.logout('s').ok,false);assert.equal(logout,1);h=open();assert.ok(h.status()[0].loggedOutLocked);await h.auto();await h.refresh('s');assert.equal(calls,1);h.bind('s');await h.auto();assert.equal(calls,2);
+});
+test('退避落盘失败仍在内存生效',async()=>{
+  const {hub,state,storage,clock}=source();storage.write=()=>false;state.result=err(ERR.NETWORK,'断网');await hub.auto();await hub.auto();assert.equal(state.calls,1);assert.equal(hub.status()[0].nextRetryAt,clock.at+60000);
+});
+test('拒绝非来源，旧缓存只迁入一次，手工提交可替换',async()=>{
+  const {hub}=source();hub.define({});hub.define({id:'bad'});assert.equal(hub.list().length,1);
+  const load=()=>hub.importLegacyCache('s',JSON.stringify({...good,synced_at:0,state:'ok'}),{owner:'a'});
+  assert.ok(load().ok);assert.equal(hub.live().total,2);assert.equal((await hub.auto()).skipped[0].reason,'fresh');
+  assert.ok(hub.commitManual('s',{works:[],exams:[{name:'期末'}]}).ok);load();assert.equal(hub.live().total,1);
 });
 test('诊断只投影安全字段',()=>assert.doesNotMatch(JSON.stringify(buildDiagnostics({sources:[{id:'a',error:'手机号',cookie:'私密'}],lastPlanResult:{errors:['私密']}})),/手机号|私密/));
-for(const [cfg,expected] of [[{min:{code:2}},'force'],[{min:{version:'1.10'},enforceVer:false},'soft'],[{latest:{version:'1.9.0'}},'ok'],[{latest:{code:2}},'soft']]) test('版本决策 '+JSON.stringify(cfg),()=>assert.equal(needUpgrade(cfg,1,'1.9'),expected));
+for(const [cfg,expected] of [[{min:{code:2}},'soft'],[{min:{version:'1.10'},enforceVer:false},'soft'],[{latest:{version:'1.9.0'}},'none'],[{latest:{code:2}},'soft']]) test('版本决策 '+JSON.stringify(cfg),()=>assert.equal(needUpgrade(cfg,1,'1.9').level,expected));

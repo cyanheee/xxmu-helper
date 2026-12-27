@@ -29,15 +29,17 @@ export function createKd({storage,bridge,clock={nowMs:Date.now},timeoutMs=30000}
     const now=clock.nowMs(), old=storage.read('kd_sms',[],Array.isArray);
     const rows=clean([...old.value,...incoming],now);
     if(old.status!=='corrupt' && save('kd_sms',rows)) storage.remove('kd_sms__bak');
-    const archived=clean(storage.read('kd_archive',[],Array.isArray).value,now);
-    save('kd_archive',archived);
+    const done=storage.read('kd_done',[],Array.isArray), legacy=storage.read('kd_archive',[],Array.isArray);
+    const archived=clean(done.status==='missing'?legacy.value:done.value,now);
+    const status=[done,legacy].some(x=>x.status==='corrupt')?err(ERR.CORRUPT,'已取记录损坏，暂不能修改'):{};
     const keys=new Set(archived.map(pickupKey));
-    return {active:rows.filter(x=>!keys.has(pickupKey(x))),archived};
+    return {...status,active:rows.filter(x=>!keys.has(pickupKey(x))),archived};
   }
   function archive(row,undo=false){
-    const {archived}=pickups([row]);
+    const result=pickups([row]);if(result.kind)return result;
+    const {archived}=result;
     const rest=archived.filter(x=>pickupKey(x)!==pickupKey(row));
-    return save('kd_archive',clean(undo?rest:[row,...rest],clock.nowMs()));
+    return storage.write('kd_done',clean(undo?rest:[row,...rest],clock.nowMs()));
   }
   function cancel(){
     queryGen++;
@@ -57,26 +59,27 @@ export function createKd({storage,bridge,clock={nowMs:Date.now},timeoutMs=30000}
     }
     return true;
   }
-  function query(num,{allowPhone,phone}={}){
+  function query(num,{allowPhone,phone,comCode=''}={}){
     if(!/^[a-z\d-]{6,40}$/i.test(num)) return Promise.resolve(err(ERR.REJECTED,'请核对快递单号'));
     cancel();
     const key=`trace${++serial}`, opts={waybill:num};
     if(allowPhone===true && /^1\d{10}$/.test(phone)) Object.assign(opts,{allowPhone:true,phone});
     return new Promise(resolve=>{
       pending={key,num,gen:queryGen,resolve,timer:setTimeout(()=>handleTrace(key,{kind:ERR.TIMEOUT,why:'查询超时'}),timeoutMs)};
-      if(bridge.has('queryExpressJson')){
-        const r=bridge.call('queryExpressJson',JSON.stringify(opts));
-        Promise.resolve(r.value).then(v=>handleTrace(key,v),()=>handleTrace(key,null));
-      } else if(!bridge.call('queryExpress',key,num,'',opts.phone||'').ok) handleTrace(key,null);
+      if(!bridge.call('queryExpress',key,num,comCode,opts.phone||'').ok) handleTrace(key,null);
     });
   }
   function handleSms(raw){
     try {
-      const data=typeof raw==='string'?JSON.parse(raw):raw;
+      const data=raw==='pending'?{pending:true}:typeof raw==='string'?JSON.parse(raw):raw;
+      if(data.needPerm)return {...err(ERR.REJECTED,'请先允许读取取件短信',{needPerm:true}),needPerm:true};
+      if(data.pending)return {ok:true,pending:true};
+      if(data.ok===false||data.error)return err(ERR.REJECTED,data.error||'读取取件短信失败');
       if(Array.isArray(data.items)) return {ok:true,...pickups(data.items)};
       return err(ERR.REJECTED,data.error||'请先允许读取取件短信',{needPerm:!!data.needPerm});
     } catch {return err(ERR.STRUCTURE,'没有识别出取件信息');}
   }
-  return {init:()=>({trace:trace(),...pickups()}),query,handleTrace,handleSms,pickups,archive,undo:row=>archive(row,true),
-    readSms:()=>bridge.call('readPickupSms'),clear(){cancel();storage.remove('kd_trace');storage.remove('kd_trace__bak');}};
+  return {init:()=>({trace:trace(),...pickups()}),query,handleTrace,handleKdTrace:handleTrace,handleSms,pickups,archive,undo:row=>archive(row,true),
+    readSms(){const r=bridge.call('readPickupSms');return r.value==='pending'?{...r,value:'{"pending":true}'}:r;},
+    clear(){cancel();storage.remove('kd_trace');storage.remove('kd_trace__bak');const r=pickups();return r.kind?r:true;}};
 }

@@ -9,6 +9,56 @@ import {observeWater,restoreSessions} from '../../web/src/adapters/waterwatch.js
 import {createElec,parseElectricity,rvOf} from '../../web/src/adapters/elec.js';
 import {createKd,buildIdentityCodeView} from '../../web/src/adapters/kd.js';
 import {createWiki} from '../../web/src/adapters/wiki.js';
+import {createLimiter,createNet,decodeBridgeBody} from '../../web/src/services/net.js';
+
+test('四槽占满时停止撤销排队解锁，不发任何机器指令',async t=>{
+  const limiter=createLimiter({globalLimit:4}), calls=[];
+  let release;
+  const wait=new Promise(r=>release=r);
+  const busy=[1,2,3,4].map(i=>limiter.run(String(i),()=>wait));
+  const e=machine(t),net=createNet({limiter,bridge:env({httpFetchAsync(key,url){
+    calls.push(url); net.handleHttpDone(key,'200|{"code":0,"data":{"status":3}}');
+  }}).bridge});
+  const c=createWaterController({...e,net});t.after(()=>c.dispose());
+  const unlock=c.unlock('7','12');
+  const fallback=setTimeout(release,100);
+  await c.stop();clearTimeout(fallback);release();await Promise.all([...busy,unlock]);
+  assert.deepEqual(calls,[]);assert.equal(c.state().confirmed,false);
+});
+test('迟到解锁成功前不能采信旧终态，之后重新查状态',async t=>{
+  let release,status=3;
+  const {controller:c,calls,storage}=machine(t,path=>{
+    if(path.endsWith('unlock'))return new Promise(r=>release=r);
+    if(path.endsWith('shower/sync'))return ok({status});
+  });
+  const unlock=c.unlock('7','12');await c.stop();await c.poll();
+  assert.equal(c.state().confirmed,false);assert.ok(storage.readRaw('water_live'));
+  assert.equal(calls[1].path,'goods/endWater');status=2;release(ok({msgId:4}));await unlock;await c.poll();
+  assert.equal(c.state().phase,'unconfirmed');assert.ok(storage.readRaw('water_live'));
+  status=5;assert.ok((await c.stop()).confirmed);
+});
+test('迟到解锁后旧终态不能充当本轮停水证明',async t=>{
+  let release,reading={status:3,identify:'旧'};
+  const {controller:c,storage}=machine(t,path=>path.endsWith('unlock')?new Promise(r=>release=r):path.endsWith('shower/sync')?ok(reading):null);
+  const p=c.unlock('7','12');await c.stop();release(ok({msgId:4}));await p;
+  assert.equal(c.state().confirmed,false);assert.ok(storage.readRaw('water_live'));
+  reading={status:2,identify:'本轮'};await c.poll();reading={status:5,identify:'旧'};assert.equal((await c.poll()).confirmed,false);
+  reading.identify='本轮';assert.equal((await c.poll()).confirmed,true);
+});
+test('故障保留停止入口且第二台独立核对',async t=>{
+  const e=env(),seen=[];e.storage.write('water_live',{a:{dev:7,sku:12,at:1},b:{dev:8,sku:11,at:1}});
+  const c=createWaterController({...e,net:{async request(url,o){seen.push(o.body);return ok({status:6});}}});t.after(()=>c.dispose());
+  await c.poll();assert.equal(c.logout(),false);await c.stop();
+  assert.ok(seen.some(s=>s.includes('skuId=11')));assert.ok(seen.some(s=>s.includes('goodsId=7')));
+  assert.equal(restoreSessions(e.storage).length,2);
+});
+test('取消已发请求并忽略迟到回包',async()=>{
+  let sent,cancel;const ac=new AbortController();
+  const net=createNet(env({httpFetchAsync:k=>sent=k,cancelHttp:k=>cancel=k}));
+  const p=net.request('https://example.invalid',{signal:ac.signal,timeoutMs:50});await Promise.resolve();ac.abort();
+  assert.equal((await p).kind,'cancelled');assert.ok(sent);assert.equal(cancel,sent);assert.equal(net.handleHttpDone(sent,'200|'),false);
+  assert.equal(decodeBridgeBody('ERR:ResponseTooLarge').kind,'too_large');
+});
 
 function env(host={}){
   const map=new Map(),bus=createEventBus(),clock={at:1800000000000,nowMs(){return this.at;}};
@@ -115,9 +165,36 @@ test('快递冷启动仅本地，旧短信脱敏迁移',()=>{
   assert.ok(![...e.map.values()].join('').includes('敏感内容'));
 });
 for(const allowPhone of [true,false,undefined]) test('本次携号授权 '+allowPhone,async()=>{
-  let sent;const kd=createKd(env({queryExpressJson(raw){sent=JSON.parse(raw);return JSON.stringify({ok:true,lines:[]});}}));
-  assert.ok((await kd.query(number,{phone,allowPhone})).ok);
-  assert.deepEqual(sent,allowPhone?{waybill:number,allowPhone:true,phone}:{waybill:number});
+  let sent;const kd=createKd(env({queryExpressJson(){assert.fail()},queryExpress(...args){sent=args;}}));
+  const p=kd.query(number,{phone,allowPhone});
+  assert.deepEqual(sent.slice(1),[number,'',allowPhone?phone:'']);
+  assert.ok(kd.handleKdTrace(sent[0],{ok:true,lines:[]}));assert.ok((await p).ok);
+});
+test('取件中间态不改缓存，损坏归档禁止写入',()=>{
+  const e=env(),kd=createKd(e),row={date:e.clock.at,code:'123'};
+  e.storage.write('kd_sms',[row]);
+  for(const x of ['pending','{"pending":true}',{pending:true},{needPerm:true,items:[]}]){
+    const r=kd.handleSms(x);assert.ok(r.pending||r.needPerm);assert.deepEqual(e.storage.read('kd_sms').value,[row]);
+  }
+  e.storage.writeRaw('kd_done','{');assert.equal(kd.pickups().kind,ERR.CORRUPT);
+  for(const op of [kd.archive,kd.undo,kd.clear]){assert.equal(op(row).kind,ERR.CORRUPT);assert.equal(e.storage.readRaw('kd_done'),'{');}
+});
+test('查件超时拒收迟到回调',async()=>{
+  let key;const kd=createKd({...env({queryExpress(k){key=k;}}),timeoutMs:10});
+  assert.equal((await kd.query(number)).kind,ERR.TIMEOUT);assert.equal(kd.handleKdTrace(key,{ok:true,lines:[]}),false);
+});
+test('电费严格校验标识和完整数值',async()=>{
+  for(const mod of [{odd:1},{roomnum:402,odd:2},...['15foo','',-1,'NaN','Infinity',null].map(odd=>({roomverify:rvOf(room),odd}))]){
+    const {api}=electricity(()=>({result:0,modlist:[mod]}));assert.equal((await api.bind(room)).kind,ERR.STRUCTURE);assert.equal(api.cached(),null);
+  }
+});
+import {createApiClient} from '../../web/src/api/client.js';
+test('百科真实客户端两路失败互相隔离',async()=>{
+  const e=env();let fail='photos';e.storage.write('wiki_photos',[1]);
+  const api=createApiClient({fetchImpl:async url=>({ok:true,status:200,text:async()=>JSON.stringify({ok:!url.includes(fail),rows:[2]})})});
+  const w=createWiki({...e,api});await w.init();assert.ok(w.photos.state().error);assert.deepEqual(w.photos.state().rows,[1]);assert.deepEqual(w.feedback.state().rows,[2]);
+  fail='feedback';await Promise.all([w.photos.load(true),w.feedback.load(true)]);assert.ok(w.feedback.state().error);assert.equal(w.photos.state().error,'');
+  for(const k of ['wiki_photos','wiki_feedback'])assert.deepEqual(e.storage.read(k).value,[2]);
 });
 test('旧壳默认不带号，乱序与清空后的返回无效',async()=>{
   let sent;const kd=createKd(env({queryExpress(...args){sent=args;}}));
