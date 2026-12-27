@@ -1,6 +1,6 @@
 {
   "key":"xxmu_kb_ops",
-  "storageExample":{"v":2,"ops":[{"op":"stop","owner":"A","term":"2026-2027-1","name":"甲","weeks":[2],"day":1,"periods":[1]}]},
+  "storageExample":{"v":2,"ops":[{"v":2,"op":"stop","owner":"A","term":"2026-2027-1","termId":"2026-2027-1","name":"甲","weeks":[2],"day":1,"periods":[1]}]},
   "calendar":{"owner":"A","termId":"2026-2027-1","startDate":"2026-08-31","totalWeeks":21},
   "summaryFormat":"按周、日、起始节升序：课名:周:日:起始节-结束节。每例 ops 默认属于 calendar，显式 owner/term 不匹配时跳过。",
   "cases":[

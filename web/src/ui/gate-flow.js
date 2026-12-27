@@ -116,15 +116,17 @@ export function createGateFlow(options = {}) {
   const inFlightNative = { current: null };
   let lastStep = computeStep();
 
+  const saveError=()=>({ok:false,reason:'storage',msg:'设置保存失败，请检查存储后重试'});
   function persist(patch = {}) {
-    state = { ...state, ...patch, policyVersion: activePolicyVersion };
-    store.writeVal(GATE_STORAGE_KEY, { ...state });
-    return state;
+    const next={ ...state, ...patch, policyVersion: activePolicyVersion };
+    if (!store.writeVal(GATE_STORAGE_KEY,next) || JSON.stringify(store.readVal(GATE_STORAGE_KEY))!==JSON.stringify(next)) return false;
+    state=next;
+    return true;
   }
 
   function persistPermission(kind, permState) {
     const permissions = { ...state.permissions, [kind]: { ...permState } };
-    persist({ permissions });
+    return persist({ permissions });
   }
 
   function authStatus() {
@@ -215,7 +217,7 @@ export function createGateFlow(options = {}) {
    */
   function acceptPolicy(opts = {}) {
     const acceptedAt = now();
-    persist({
+    if (!persist({
       policyAccepted: {
         policyVersion: activePolicyVersion,
         acceptedAt,
@@ -224,7 +226,7 @@ export function createGateFlow(options = {}) {
       policyReconfirmRequired: false,
       pureLocalMode: false,
       localModeEntered: false,
-    });
+    })) return saveError();
     emitChange('policy-accepted');
     return {
       ok: true,
@@ -242,7 +244,7 @@ export function createGateFlow(options = {}) {
    */
   function declinePolicy() {
     const acceptedAt = now();
-    persist({
+    if (!persist({
       policyAccepted: {
         policyVersion: activePolicyVersion,
         acceptedAt,
@@ -251,7 +253,7 @@ export function createGateFlow(options = {}) {
       policyReconfirmRequired: false,
       pureLocalMode: true,
       localModeEntered: false,
-    });
+    })) return saveError();
     emitChange('policy-declined-pure-local');
     return {
       ok: true,
@@ -267,7 +269,7 @@ export function createGateFlow(options = {}) {
 
   /** 手动切换纯本地模式（例如用户在设置里退出在线授权但保留个人创作） */
   function setPureLocalMode(on = true) {
-    persist({ pureLocalMode: !!on, localModeEntered: false });
+    if (!persist({ pureLocalMode: !!on, localModeEntered: false })) return saveError();
     emitChange('pure-local-mode-toggle');
     return { ok: true, ...pureLocalFeatureMatrix(), step: currentStep() };
   }
@@ -279,13 +281,13 @@ export function createGateFlow(options = {}) {
   function resetForPolicyUpdate(nextVersion) {
     const prevVersion = state.policyAccepted ? state.policyAccepted.policyVersion : activePolicyVersion;
     if (nextVersion) activePolicyVersion = String(nextVersion);
-    persist({
+    if (!persist({
       policyReconfirmRequired: true,
       previousPolicyVersion: prevVersion,
       pureLocalMode: false,
       localModeEntered: false,
       policyVersion: activePolicyVersion,
-    });
+    })) return saveError();
     emitChange('policy-update-reset');
     return {
       ok: true,
@@ -308,7 +310,7 @@ export function createGateFlow(options = {}) {
       return acceptPolicy();
     }
     if (step === GATE_STEPS.TUTORIAL) {
-      persist({ tutorialDone: true, tutorialDoneAt: now() });
+      if (!persist({ tutorialDone: true, tutorialDoneAt: now() })) return saveError();
       emitChange('tutorial-done');
       return { ok: true, step: currentStep(), tutorialDone: true };
     }
@@ -318,7 +320,7 @@ export function createGateFlow(options = {}) {
         return { ok: true, step: currentStep() };
       }
       if (state.pureLocalMode && opts.allowPureLocal !== false) {
-        persist({ localModeEntered: true });
+        if (!persist({ localModeEntered: true })) return saveError();
         emitChange('pure-local-entered');
         return { ok: true, step: currentStep(), pureLocalMode: true, ...pureLocalFeatureMatrix() };
       }
@@ -334,7 +336,7 @@ export function createGateFlow(options = {}) {
   }
 
   function markTutorialDone() {
-    persist({ tutorialDone: true, tutorialDoneAt: now() });
+    if (!persist({ tutorialDone: true, tutorialDoneAt: now() })) return saveError();
     emitChange('tutorial-done');
     return { ok: true, step: currentStep() };
   }
@@ -376,7 +378,7 @@ export function createGateFlow(options = {}) {
         granted: false,
         lastError: '',
       };
-      persistPermission(key, next);
+      if (!persistPermission(key, next)) return Promise.resolve(saveError());
       // 门控当前步骤不受影响，只通知状态订阅者刷新权限文案
       emitChange('permission-declined');
       const fallback = PERMISSION_FALLBACK_HINTS[key] || { canUseSchedule: true, manualEntryAvailable: false, msg: '已保持关闭，核心功能照常可用。' };
@@ -402,7 +404,7 @@ export function createGateFlow(options = {}) {
         rationaleSeen: true,
         rationaleSeenAt: firstSeenAt,
       };
-      persistPermission(key, next);
+      if (!persistPermission(key, next)) return Promise.resolve(saveError());
       emitChange('permission-rationale-shown');
       return {
         ok: false,
@@ -431,14 +433,15 @@ export function createGateFlow(options = {}) {
 
     const run = (async () => {
       const beforeCall = getPermissionState(key);
-      persistPermission(key, { ...beforeCall, consent: true, decidedAt: now() });
+      if (!persistPermission(key, { ...beforeCall, consent: true, decidedAt: now() })) return saveError();
       try {
         let rawResult;
         if (nativeRequester) {
           rawResult = await nativeRequester(key, key === 'sms' ? 'android.permission.READ_SMS' : undefined);
         } else {
           const bridgeName = key === 'sms' ? 'requestSmsPermission' : 'requestOptionalPermission';
-          const br = callBridgeMethod(bridge, bridgeName, key);
+          let br=key==='sms'?callBridgeMethod(bridge,'readPickupSms'):null;
+          if (!br?.called) br=callBridgeMethod(bridge, bridgeName, key);
           if (!br.called) {
             persistPermission(key, { ...getPermissionState(key), granted: false, lastError: 'no-native-requester' });
             return {
@@ -447,10 +450,14 @@ export function createGateFlow(options = {}) {
               msg: '未配置原生权限请求回调，本次未向系统发起权限申请；可稍后在设置中开启或使用手动粘贴单号。',
             };
           }
+          if (!br.ok) throw new Error('短信权限请求失败');
           rawResult = br.value;
           if (rawResult && typeof rawResult.then === 'function') rawResult = await rawResult;
         }
-        const granted = rawResult === true
+        if (typeof rawResult==='string' && rawResult.trim().startsWith('{')) rawResult=JSON.parse(rawResult);
+        if (rawResult?.error) throw new Error(rawResult.error);
+        const waiting=rawResult?.needPerm===true;
+        const granted = rawResult === true || rawResult?.pending===true
           || rawResult === 'granted'
           || !!(rawResult && typeof rawResult === 'object' && rawResult.granted === true);
         const after = getPermissionState(key);
@@ -460,10 +467,11 @@ export function createGateFlow(options = {}) {
           granted,
           nativeRequested: true,
           nativeRequestCount: (after.nativeRequestCount || 0) + 1,
-          lastError: granted ? '' : 'user-denied-or-system-denied',
+          lastError: granted || waiting ? '' : 'user-denied-or-system-denied',
         };
-        persistPermission(key, next);
+        if (!persistPermission(key, next)) return saveError();
         emitChange('permission-native-result');
+        if (waiting) return {ok:false,needPerm:true,requested:true,granted:false,stage:'pending',permission:key,msg:'已请求短信权限，请在系统中授权后重试'};
         const fallback = PERMISSION_FALLBACK_HINTS[key];
         return {
           ok: granted,
@@ -487,10 +495,8 @@ export function createGateFlow(options = {}) {
           reason: 'native-error',
           msg: (fallbackMsgForError(key)) + '（' + String((e && e.message) || e) + '）',
         };
-      } finally {
-        inFlightNative.current = null;
       }
-    })();
+    })().finally(()=>{ if (inFlightNative.current===run) inFlightNative.current=null; });
 
     inFlightNative.current = run;
     return run;

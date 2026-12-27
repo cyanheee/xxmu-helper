@@ -15,6 +15,7 @@ export function parseRange(text, max, allowParity = false) {
   for (let part of text.replace(/[，、]/g,',').replace(/[~～至—]/g,'-').split(',')) {
     let parity;
     if (allowParity) {
+      part=part.replace(/\)周$/,')');
       if (/^[单双]周$/.test(part)) part = `1-${max}(${part[0]})`;
       const suffix = /(?:\(([单双])周?\)|([单双])周)$/.exec(part);
       if (suffix) {
@@ -60,12 +61,24 @@ export function parseScheduleHtml(html, totalWeeks = 21) {
     const day = +id[1], period = +id[2];
     const end = source.slice(cells.lastIndex).search(/<\/td\s*>/i);
     if (end<0 || !validIndex(period,MAX_PERIODS) || ++stats.cells>98) { stats.unknownCells++; break; }
-    const body = source.slice(cells.lastIndex,cells.lastIndex+end);
+    const outer = source.slice(cells.lastIndex,cells.lastIndex+end);
     cells.lastIndex += end;
+    let depth=1, close=-1;
+    for (const tag of outer.matchAll(/<\/?div\b[^>]*>/gi)) {
+      depth+=tag[0][1]==='/'?-1:1;
+      if (!depth) { close=tag.index; break; }
+    }
+    if (close<0 || !/^<\/div\s*>\s*$/i.test(outer.slice(close))) { stats.unknownCells++; continue; }
+    const body=outer.slice(0,close);
     positions.add(`${day}:${period}`);
-    const block = /<(?:font|strong|b)\b[^>]*>([\s\S]*?)<\/(?:font|strong|b)>\s*<br\s*\/?>([\s\S]*?)<\/div>/gi;
+    const block = /<div\b[^>]*>\s*<(?:font|strong|b)\b[^>]*>([\s\S]*?)<\/(?:font|strong|b)>\s*<br\s*\/?>([\s\S]*?)<\/div\s*>/gi;
     const rest = body.replace(block, (_,title,details) => {
-      const [teacher,rawWeeks='',room=''] = details.split(/<br\s*\/?>/i).map(clean);
+      const lines=details.split(/<br\s*\/?>/i).map(clean).filter(Boolean);
+      const anchors=lines.flatMap((s,i)=>parseWeeks(s,period,totalWeeks).ok?[i]:[]);
+      const splitPeriod=lines.length===2 && /^\d+-\d+$/.test(lines[0]) && /^\d+$/.test(lines[1]);
+      const i=splitPeriod?1:anchors.length===1?anchors[0]:-1;
+      const teacher=splitPeriod?'':lines.slice(0,i).join(''),room=lines.slice(i+1).join('');
+      const rawWeeks=i<0?lines.join(' / '):lines[i];
       const name = clean(title);
       const {weeks,periods,reason} = parseWeeks(rawWeeks,period,totalWeeks);
       const base = {name,teacher,room,day,weeks,rawWeeks,raw_weeks:rawWeeks,badWeeks:!!reason};
@@ -80,7 +93,7 @@ export function parseScheduleHtml(html, totalWeeks = 21) {
       }
       return '';
     });
-    if (clean(rest) || !/<\/div>\s*$/i.test(body)) stats.unknownCells++;
+    if (clean(rest) || /<div\b/i.test(rest)) stats.unknownCells++;
   }
   const rows = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   let row;
@@ -105,6 +118,8 @@ export function assessCandidate(parsed, prevGood, totalWeeks = MAX_WEEKS) {
   if (times != null && (!Array.isArray(times) || times.length>MAX_PERIODS || !times.every(t => typeof t==='string' && (!t || clockRange.exec(t)?.[0]===t)))) return reject('作息格式无效');
   if (!courses.every(c => validCourse(c,totalWeeks))) return reject('存在无法展示的课程');
   if (!courses.length && parsed.authoritativeEmpty !== true) return reject('未确认本学期无课');
-  if ((courses.length && parsed.showable===0) || (stats && (stats.cells===0 || prevGood?.stats?.cells>stats.cells))) return reject('可展示的课表格子减少，请核对');
+  if (courses.length && (parsed.showable===0 || stats?.cells===0 || prevGood?.stats?.cells>stats?.cells
+    || prevGood?.courses?.length>=2*courses.length || prevGood?.stats?.courseCount>=2*stats?.courseCount))
+    return {...reject('课表格子或课程明显减少，请核对'),needsConfirm:true};
   return {canReplace:true,reason:courses.length ? '课表可用' : '完整空表'};
 }

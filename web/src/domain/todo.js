@@ -21,7 +21,9 @@ function validList(rows) {
   return true;
 }
 
-export function createTodoStore({storage,bus,clock=systemClock}) {
+import {personalStorage} from './personal-storage.js';
+export function createTodoStore({storage,bus,clock=systemClock,account,owner}) {
+  storage=personalStorage(storage,account,owner);
   let revision=0;
   const read=()=>storage.read(KEY,[],validList);
   function save(todos,force=false) {

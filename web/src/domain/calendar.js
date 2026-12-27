@@ -9,6 +9,11 @@ export const strictDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.te
 export function validateCalendar({startDate, totalWeeks, termId, confirmed} = {}) {
   const date = strictDate(startDate);
   if (!date) return {ok:false, error:'请按 YYYY-MM-DD 填写有效开学日'};
+  const offset=(date.getDay()+6)%7;
+  if (offset) {
+    date.setDate(date.getDate()+(offset>3?7:0)-offset);
+    return {ok:false,error:'开学日须为周一',suggestedMonday:localDateStr(date)};
+  }
   if (!validIndex(totalWeeks, MAX_WEEKS)) return {ok:false, error:'请填写 1 至 53 之间的整数周数'};
   const match = /^(\d{4})-(\d{4})-([12])$/.exec(termId);
   if (!match) return {ok:false, error:'学期格式请参照 2026-2027-1'};
@@ -24,13 +29,16 @@ export function weekOfDate(date, startStr, totalWeeks = MAX_WEEKS) {
   const d = date instanceof Date ? date : strictDate(date);
   const start = strictDate(startStr);
   if (!start || !d || !Number.isFinite(+d) || !validIndex(totalWeeks, MAX_WEEKS)) return null;
-  return Math.floor((ordinal(d) - ordinal(start)) / 7) + 1;
+  return Math.floor((ordinal(d) - ordinal(start) - mondayOffset(start)) / 7) + 1;
 }
+
+// 旧调用允许非周一，沿用第一个不早于开学日的周一。
+const mondayOffset=d=>(8-d.getDay())%7;
 
 export function dateOfLesson(startDate, week, day) {
   const d = strictDate(startDate);
   if (!d || !validIndex(week, MAX_WEEKS) || !validIndex(day, 7)) return null;
-  d.setDate(d.getDate() + (week-1)*7 + (day - (d.getDay() || 7) + 7)%7);
+  d.setDate(d.getDate() + mondayOffset(d) + (week-1)*7 + day-1);
   return localDateStr(d);
 }
 

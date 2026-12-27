@@ -24,7 +24,9 @@ function credit(state,ms,end) {
   for (const k of Object.keys(state.log).sort().slice(0,-90)) delete state.log[k];
 }
 
-export function createFocusController({storage,bus,clock=systemClock}) {
+import {personalStorage} from './personal-storage.js';
+export function createFocusController({storage,bus,clock=systemClock,account,owner}) {
+  storage=personalStorage(storage,account,owner);
   function view(s,now) {
     const r=s.run;
     const phase=r?.phase || (s.settings.mode==='countup' ? 'countup' : s.phase || 'focus');

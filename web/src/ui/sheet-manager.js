@@ -147,6 +147,8 @@ export function createSheetManager({ doc, bus } = {}) {
     const top = stack[stack.length - 1] || null;
     for (const rec of stack) {
       const isTop = rec === top;
+      if (!isTop && rec.wrapper.parentNode===bodyContainer) removeNode(rec.wrapper);
+      if (isTop && rec.wrapper.parentNode!==bodyContainer) bodyContainer.appendChild(rec.wrapper);
       if (rec.wrapper.style) rec.wrapper.style.display = isTop ? '' : 'none';
       rec.wrapper.setAttribute?.('aria-hidden', isTop ? 'false' : 'true');
       rec.wrapper.classList?.toggle('active', isTop);
@@ -244,7 +246,7 @@ export function createSheetManager({ doc, bus } = {}) {
     const o = opts || {};
     if (!stack.length) savedFocus = (d && d.activeElement) || null;
     // 栈从空重新开始时清理一次非会话残留，但不触碰其他仍活跃会话的 wrapper
-    clearChildren(bodyContainer);
+    if (!stack.length) clearChildren(bodyContainer);
 
     const id = `sheet-${++seq}`;
     const wrapper = mk('div', 'ui-sheet-session');
