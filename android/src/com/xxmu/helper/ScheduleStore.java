@@ -25,14 +25,25 @@ final class ScheduleStore {
             byte[] bytes = new byte[(int) file.length()];
             in.readFully(bytes);
             String json = new String(bytes, StandardCharsets.UTF_8);
-            JSONArray courses = new JSONObject(json).getJSONArray("courses");
+            JSONObject root = new JSONObject(json);
+            JSONArray courses = root.getJSONArray("courses");
+            boolean hasWeeks = false;
             for (int i = 0; i < courses.length(); i++) {
                 JSONObject course = courses.getJSONObject(i);
-                if (course.optString("name").isEmpty() || course.optJSONArray("weeks") == null
-                        || course.optJSONArray("periods") == null || course.optInt("day") < 1 || course.optInt("day") > 7) return "";
+                if (!(course.opt("name") instanceof String) || course.optString("name").trim().isEmpty() || course.optJSONArray("weeks") == null
+                        || course.optJSONArray("periods") == null || !SchedulePolicy.slot(course.opt("day"),7)) return "";
+                if (!validSlots(course.getJSONArray("weeks"), 53)
+                        || !validSlots(course.getJSONArray("periods"), 24)
+                        || course.getJSONArray("periods").length()==0) return "";
+                hasWeeks |= course.getJSONArray("weeks").length()>0;
             }
-            return json;
+            return SchedulePolicy.accept(courses.length(), hasWeeks, Boolean.TRUE.equals(root.opt("authoritativeEmpty")), false) ? json : "";
         } catch (Exception invalid) { return ""; }
+    }
+
+    private static boolean validSlots(JSONArray slots, int max) {
+        for (int i=0;i<slots.length();i++) if (!SchedulePolicy.slot(slots.opt(i),max)) return false;
+        return true;
     }
 
     static synchronized boolean save(File dst, String json) {
@@ -43,8 +54,23 @@ final class ScheduleStore {
                 out.write(json.getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
+            String previous = read(dst);
+            if (!previous.isEmpty() && new JSONObject(previous).getJSONArray("courses").length()>0) {
+                File backup = new File(dst + ".bak");
+                File staging = new File(backup + ".part");
+                try {
+                    try (FileOutputStream out = new FileOutputStream(staging)) {
+                        out.write(previous.getBytes(StandardCharsets.UTF_8));
+                        out.getFD().sync();
+                    }
+                    if (!previous.equals(read(staging)) || !staging.renameTo(backup)) return false;
+                } finally { staging.delete(); }
+                JSONObject next = new JSONObject(json);
+                if (!SchedulePolicy.accept(next.getJSONArray("courses").length(),true,
+                        Boolean.TRUE.equals(next.opt("authoritativeEmpty")),true)) return false;
+            }
             return json.equals(read(tmp)) && tmp.renameTo(dst);
-        } catch (IOException e) { return false; }
+        } catch (Exception e) { return false; }
         finally { tmp.delete(); }
     }
 }

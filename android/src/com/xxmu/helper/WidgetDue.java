@@ -193,14 +193,17 @@ public final class WidgetDue {
      * 待办行是「⏰ 病理实验报告 · 还剩 25 分钟」，前缀记号不同、分隔符不同，
      * 一眼就能分辨这两类东西。
      */
+    static long urgent(Item it,long now) {
+        return it.kind==KIND_EXAM && it.startTs>now ? it.startTs : it.dueTs;
+    }
     public static String line(Item it, long nowSec) {
         if (it == null) return "";
         String nm = it.name == null ? "" : it.name.trim();
         if (nm.length() == 0) nm = "\u672a\u547d\u540d\u4f5c\u4e1a";      // 未命名作业
         boolean starts = it.kind == KIND_EXAM && it.startTs > nowSec;
         String left = leftText(starts ? it.startTs : it.dueTs, nowSec);
-        if (!left.isEmpty()) left = (starts ? "距开考" : "距截止") + left;
-        String body = markOf(it.kind, it.upcoming) + nm;
+        if (!left.isEmpty()) left = (starts ? "距开考" : it.kind==KIND_EXAM && it.startTs>0 ? "进行中，距结束" : "距截止") + left;
+        String body = markOf(it.kind, starts) + nm;
         if (left.length() > 0) body = body + " \u00b7 " + left;           // " · "
         return body;
     }
@@ -223,7 +226,7 @@ public final class WidgetDue {
         }
         Collections.sort(out, new Comparator<Item>() {
             public int compare(Item a, Item b) {
-                if (a.dueTs != b.dueTs) return a.dueTs < b.dueTs ? -1 : 1;   // 早的在前
+                if (urgent(a,nowSec)!=urgent(b,nowSec)) return Long.compare(urgent(a,nowSec),urgent(b,nowSec));   // 早的在前
                 return a.name.compareTo(b.name);                             // 同刻按名字，结果稳定
             }
         });

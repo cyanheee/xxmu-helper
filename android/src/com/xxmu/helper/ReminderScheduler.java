@@ -13,7 +13,7 @@ import java.util.*;
 
 final class ReminderScheduler {
     private static final String KEY = "xxmu_remind_list";
-    private static final int MAX = 200;
+    private static final String PENDING = KEY + "_pending";
     private static final int FLAGS = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
 
     private static PendingIntent alarm(Context ctx, String id) {
@@ -26,7 +26,6 @@ final class ReminderScheduler {
 
     private static Map<String,JSONObject> parse(JSONArray items, boolean legacy, long after) throws Exception {
         Map<String,JSONObject> result = new LinkedHashMap<>();
-        if (items.length() > MAX * 2) throw new IllegalArgumentException();
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i);
             long at = item.getLong("at");
@@ -37,6 +36,8 @@ final class ReminderScheduler {
                 item.put("slot", i + 1);
             }
             if (id.trim().isEmpty() || id.length() > 256 || result.containsKey(id)) throw new IllegalArgumentException();
+            String type = ReminderDiffEngine.kind(item.optString("type", item.optString("kind")));
+            item.put("type", type).put("tab", ReminderDiffEngine.tab(item.optString("tab"), type));
             item.put("id", id).remove("hash");
             item.put("hash", Integer.toHexString(item.toString().hashCode()));
             result.put(id, item);
@@ -67,8 +68,12 @@ final class ReminderScheduler {
         } catch (Exception e) { return 0; }
     }
 
+    static synchronized void recoverPending(Context ctx) {
+        if (prefs(ctx).contains(PENDING)) restore(ctx);
+    }
+
     static synchronized void restore(Context ctx) {
-        try { apply(ctx, new JSONArray(prefs(ctx).getString(KEY, "[]")), true, true); }
+        try { apply(ctx, new JSONArray(prefs(ctx).getString(PENDING, prefs(ctx).getString(KEY, "[]"))), true, true); }
         catch (Exception e) { android.util.Log.w("Reminders", "无法恢复提醒"); }
     }
 
@@ -84,15 +89,29 @@ final class ReminderScheduler {
         AlarmManager manager = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         Map<String,JSONObject> active = parse(new JSONArray(store.getString(KEY, "[]")), true, 0);
         Map<String,JSONObject> plan = parse(items, legacy, System.currentTimeMillis());
-        if (plan.size() > MAX && !restore) throw new IllegalArgumentException();
+        int capped = ReminderDiffEngine.cap(plan, new Comparator<JSONObject>() {
+            private int rank(JSONObject x) { return Arrays.asList("class","exam").contains(x.optString("type")) ? 0 : 1; }
+            public int compare(JSONObject a, JSONObject b) {
+                int delta = rank(a)-rank(b);
+                return delta != 0 ? delta : Long.compare(a.optLong("at"), b.optLong("at"));
+            }
+        });
+        boolean recovering = store.contains(PENDING);
+        if (recovering) {
+            for (Map.Entry<String,JSONObject> e : parse(new JSONArray(store.getString(PENDING,"[]")),true,0).entrySet())
+                if (!active.containsKey(e.getKey()) && !plan.containsKey(e.getKey())) active.put(e.getKey(),e.getValue());
+        }
         for (JSONObject item : plan.values()) {
             item.remove("slot");
             item.remove("hash");
             item.put("hash", Integer.toHexString(item.toString().hashCode()));
         }
-        ReminderDiffEngine diff = new ReminderDiffEngine(signatures(active), signatures(plan), restore);
+        ReminderDiffEngine diff = new ReminderDiffEngine(signatures(active), signatures(plan), restore || recovering);
         int[] counts = new int[2];
         List<String> errors = diff.apply(active, plan, new ReminderDiffEngine.Operation() { public void run(String id) throws Exception {
+            if (!store.edit().putString(PENDING, new JSONArray(plan.values()).toString())
+                    .putString(KEY, new JSONArray(active.values()).toString()).commit()) throw new java.io.IOException();
+        } }, new ReminderDiffEngine.Operation() { public void run(String id) throws Exception {
             long at = plan.get(id).getLong("at");
             PendingIntent pi = alarm(ctx, id);
             if (!set(manager, at, pi)) counts[1]++;
@@ -102,9 +121,11 @@ final class ReminderScheduler {
             manager.cancel(alarm(ctx, id));
             cancelLegacy(ctx, manager, active.get(id));
         } });
-        if (!store.edit().putString(KEY, new JSONArray(active.values()).toString()).commit()) errors.add("提醒清单写入失败");
+        SharedPreferences.Editor result = store.edit().putString(KEY, new JSONArray(active.values()).toString());
+        if (errors.isEmpty()) result.remove(PENDING);
+        if (!result.commit()) errors.add("提醒清单写入失败");
         return new JSONObject().put("ok", errors.isEmpty()).put("scheduled", counts[0]).put("inexact", counts[1])
-                .put("kept", diff.toKeep.size()).put("skipped", diff.toKeep.size() + items.length() - plan.size())
+                .put("kept", diff.toKeep.size()).put("capped", capped).put("skipped", items.length() - plan.size())
                 .put("failed", errors.size()).put("errors", new JSONArray(errors));
     }
 

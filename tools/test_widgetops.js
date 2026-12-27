@@ -10,7 +10,7 @@
  * android.* / org.json.*，就是为了能这样测。
  *
  * 必须测到的四件事：
- *   1. 停课：课名 + 日/周/节任一范围命中就整条移除，没给的条件不算条件；
+ *   1. 停课：课名 + 日/周/节命中单节才移除，没给的条件不算条件；
  *   2. 调课：命中后改 day/weeks/periods，没说教室就保留原教室；
  *   3. 放假：把命中的周次剔掉，剔空了整条移除；
  *   4. 加课：打 _cmd 标记，且不改入参（apply 是纯函数）。
@@ -138,7 +138,7 @@ public final class WidgetOpsTestMain {
         /* —— 停课 —— */
         List<WidgetOps.Course> r1 = WidgetOps.apply(base(),
                 ops(kv("type", "stop", "name", "生理学", "weeks", "2")));
-        eq(names(r1), "系统解剖学|病理学", "停课：整条移除");
+        eq(weeks(r1.get(1)), "[1, 3, 4]", "停课：只移除第二周");
 
         List<WidgetOps.Course> r1b = WidgetOps.apply(base(),
                 ops(kv("type", "stop", "name", "生理学", "weeks", "9")));
@@ -154,6 +154,7 @@ public final class WidgetOpsTestMain {
                         "from.day", "5", "from.weeks", "2,3,4", "from.periods", "5,6",
                         "to.day", "6", "to.weeks", "5", "to.periods", "1,2")));
         WidgetOps.Course mv = r2.get(2);
+        eq(weeks(r2.get(3)), "[3, 4]", "多余源槽保留");
         eq(mv.name, "病理学", "调课：课名不变");
         eq(mv.day, 6, "调课：改到周六");
         eq(weeks(mv), "[5]", "调课：周次换成第 5 周");
@@ -184,9 +185,9 @@ public final class WidgetOpsTestMain {
         eq(names(r3b), "系统解剖学|生理学", "放假：剔空了整条移除（病理学只有 2-4 周）");
         eq(weeks(r3b.get(0)), "[1]", "放假：剩下第 1 周");
 
-        List<WidgetOps.Course> r3c = WidgetOps.apply(base(),
+        try { WidgetOps.apply(base(),
                 ops(kv("type", "holiday", "weeks", "")));
-        eq(names(r3c), "系统解剖学|生理学|病理学", "放假：没给周次 → 什么都不做");
+        throw new AssertionError(); } catch(IllegalArgumentException expected) {}
 
         /* —— 加课 —— */
         List<WidgetOps.Course> r4 = WidgetOps.apply(base(),
@@ -201,11 +202,11 @@ public final class WidgetOpsTestMain {
         ok(ad.cmd, "加课：打了 _cmd 标记");
 
         /* —— 坏指令不炸、不误伤 —— */
-        List<WidgetOps.Course> r5 = WidgetOps.apply(base(),
+        try { WidgetOps.apply(base(),
                 ops(kv("type", "remove_all")));
-        eq(names(r5), "系统解剖学|生理学|病理学", "认不出的 type 一律跳过");
-        List<WidgetOps.Course> r5b = WidgetOps.apply(base(), ops(kv("type", "stop")));
-        eq(r5b.size(), 3, "stop 没给课名 → 不动（不是全删）");
+        throw new AssertionError(); } catch(IllegalArgumentException expected) {}
+        try { WidgetOps.apply(base(), ops(kv("type", "stop")));
+        throw new AssertionError(); } catch(IllegalArgumentException expected) {}
 
         /* —— 组合：先停再放假，与 App 端同一顺序 —— */
         List<WidgetOps.Course> r6 = WidgetOps.apply(base(), ops(

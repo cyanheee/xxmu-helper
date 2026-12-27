@@ -26,7 +26,7 @@ package com.xxmu.helper;
  *   · 绝不抛异常：坏指令跳过，让组件继续画剩下的
  */
 import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 public final class WidgetOps {
 
@@ -165,137 +165,195 @@ public final class WidgetOps {
      * 每条 op 是一个扁平 key/value 列表：type / name / day / weeks / periods / room /
      * from.day / from.weeks / from.periods / to.day / to.weeks / to.periods / to.room。
      */
-    private static int[] subset(int[] values, int[] filter, boolean selected) {
-        int[] out = new int[values.length];
-        int n = 0;
-        for (int value : values) if ((filter.length == 0 || has(filter, value)) == selected) out[n++] = value;
-        return java.util.Arrays.copyOf(out, n);
+    static String text(Map<?,?> m, String... keys) {
+        for (String k : keys) if (m.get(k)!=null && !clean(m.get(k).toString()).isEmpty()) return clean(m.get(k).toString());
+        return "";
     }
-
-    private static void append(List<Course> out, Course original, int[] weeks, int[] periods) {
-        if (weeks.length == 0 || periods.length == 0) return;
-        Course c = original.copy();
-        c.weeks = weeks;
-        c.periods = periods;
-        out.add(c);
+    static void require(boolean ok) { if (!ok) throw new IllegalArgumentException("改课指令无效"); }
+    static int index(Object x, int max) {
+        require(x instanceof Number);
+        int n=((Number)x).intValue();
+        if (n<1 || n>max || ((Number)x).doubleValue()!=n) throw new IllegalArgumentException("改课范围无效："+x);
+        return n;
     }
-
-    private static List<Course> instances(List<Course> courses, List<String> op, String type) {
-        List<Course> out = new ArrayList<>();
-        int day = getInt(op, "from.day", getInt(op, "day", 0));
-        int[] weeks = ints(get(op, "from.weeks", get(op, "weeks", "")));
-        int[] periods = ints(get(op, "from.periods", get(op, "periods", "")));
-        String name = get(op, "name", ""), ref = get(op, "courseRef", "");
-        String room = get(op, "room", ""), teacher = get(op, "teacher", "");
-        boolean holiday = "holiday".equals(type);
-        if (holiday ? weeks.length == 0 : name.isEmpty() && ref.isEmpty()) return courses;
-        for (Course c : courses) {
-            if ((day > 0 && day != c.day) || (!holiday && (
-                    (!ref.isEmpty() && !ref.equals(c.ref)) || (!name.isEmpty() && !clean(name).equals(clean(c.name)))
-                    || (!room.isEmpty() && !room.equals(c.room)) || (!teacher.isEmpty() && !teacher.equals(c.teacher))))) {
-                out.add(c);
-                continue;
-            }
-            int[] selected = subset(c.weeks, weeks, true);
-            int[] slots = subset(c.periods, periods, true);
-            if (selected.length == 0 || slots.length == 0) { out.add(c); continue; }
-            append(out, c, subset(c.weeks, weeks, false), c.periods);
-            append(out, c, selected, subset(c.periods, periods, false));
-            if ("move".equals(type)) {
-                Course moved = c.copy();
-                moved.day = getInt(op, "to.day", c.day);
-                String target = get(op, "to.room", "");
-                if (!target.isEmpty()) moved.room = target;
-                int[] tw = ints(get(op, "to.weeks", "")), tp = ints(get(op, "to.periods", ""));
-                append(out, moved, tw.length == 0 ? selected : tw, tp.length == 0 ? slots : tp);
-            }
+    static int[] range(Object v,int max) {
+        if (v==null) return new int[0];
+        require(v instanceof List && !((List<?>)v).isEmpty());
+        TreeSet<Integer> set=new TreeSet<>();
+        for(Object x:(List<?>)v) set.add(index(x,max));
+        int[] a=new int[set.size()]; int i=0;
+        for(int x:set) a[i++]=x;
+        return a;
+    }
+    private static long date(String s) {
+        require(s.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
+        java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC")); fmt.setLenient(false);
+        try { return fmt.parse(s).getTime()/86400000L; }
+        catch(Exception e){throw new IllegalArgumentException("假期日期无效");}
+    }
+    static Map<?,?> nested(Map<?,?> m,String key) {
+        if(!m.containsKey(key)) return Collections.emptyMap();
+        require(m.get(key) instanceof Map); return (Map<?,?>)m.get(key);
+    }
+    private static final class Op {
+        String type,name,ref,teacher,room,targetRoom;
+        int day,targetDay;
+        int[] weeks,periods,tw,tp;
+        Set<Long> dates=new HashSet<>();
+        void addDates(String value,long start,int max){
+            java.util.regex.Matcher m=java.util.regex.Pattern.compile("(.{10})(?:\\s*[~～至到-]\\s*(.{10}))?").matcher(value);
+            require(m.matches()); long a=date(m.group(1))-start,b=m.group(2)==null?a:date(m.group(2))-start;
+            require(a>=0 && b>=a && b<max*7L);
+            for(long d=a;d<=b;d++) dates.add(d);
         }
-        return out;
-    }
-
-    public static List<Course> apply(List<Course> courses, List<List<String>> ops) {
-        List<Course> out = new ArrayList<Course>();
-        if (courses != null) for (int i = 0; i < courses.size(); i++) {
-            Course c = courses.get(i);
-            if (c != null) out.add(c.copy());
+        Op(Map<?,?> raw,String start,int max){
+            type=text(raw,"op","type");
+            Map<?,?> from=nested(raw,"from"),to=nested(raw,"to"),match=nested(raw,"match");
+            Map<Object,Object> q=new HashMap<>(raw); q.putAll(from); q.putAll(match);
+            boolean legacy=!raw.containsKey("op") && !"2".equals(text(raw,"v"));
+            for(Map<?,?> m:Arrays.asList(raw,from,to,match)){
+                range(m.get("weeks"),max); range(m.get("periods"),14);
+                if(m.containsKey("day") && !(legacy && m!=to && "0".equals(text(m,"day")))) index(m.get("day"),7);
+            }
+            day=num(text(q,"day"),0); weeks=range(q.get("weeks"),max); periods=range(q.get("periods"),14);
+            name=text(q,"name"); ref=text(q,"courseRef","courseId","id"); teacher=text(q,"teacher"); room=text(q,"room");
+            if(type.equals("holiday")){
+                require(day==0 && periods.length==0);
+                for(String key:Arrays.asList("date","dates")) if(q.containsKey(key)){
+                    Object value=q.get(key);
+                    if(value instanceof List){ require(!((List<?>)value).isEmpty()); for(Object d:(List<?>)value) addDates(String.valueOf(d),date(start),max); }
+                    else addDates(String.valueOf(value),date(start),max);
+                }
+                if(q.containsKey("dateStart") || q.containsKey("dateEnd")) addDates(text(q,"dateStart")+"~"+text(q,"dateEnd"),date(start),max);
+                require(!dates.isEmpty() || weeks.length>0); return;
+            }
+            require(!name.isEmpty() || !ref.isEmpty());
+            if(type.equals("add")) require(!name.isEmpty() && day>0 && weeks.length*periods.length>0);
+            else if(type.equals("move")){
+                targetDay=num(text(to,"day"),0); targetRoom=text(to,"room");
+                tw=range(to.get("weeks"),max); tp=range(to.get("periods"),14);
+                require((day+weeks.length+periods.length)>0 && (tw.length*tp.length>0 || legacy && targetDay>0));
+            } else require(type.equals("stop") && (legacy || day+weeks.length+periods.length>0));
         }
-        if (ops == null) return out;
+        boolean hit(Course c){
+            int w=c.weeks[0],p=c.periods[0];
+            if(!dates.isEmpty()) return dates.contains((w-1)*7L+c.day-1);
+            return (day==0 || day==c.day) && (weeks.length==0 || has(weeks,w)) && (periods.length==0 || has(periods,p)) &&
+                (type.equals("holiday") || (ref.isEmpty() || ref.equals(key(c))) && (name.isEmpty() || name.equals(clean(c.name))) &&
+                (room.isEmpty() || room.equals(c.room)) && (teacher.isEmpty() || teacher.equals(c.teacher)));
+        }
+    }
+    static String key(Course c){return clean(c.ref.isEmpty()?c.name:c.ref);}
+    static void expand(List<Course> slots,Course c){
+        for(int w:c.weeks) for(int p:c.periods){ Course x=c.copy(); x.weeks=new int[]{w}; x.periods=new int[]{p}; slots.add(x); }
+    }
+    static void unique(List<Course> slots){
+        Set<String> seen=new HashSet<>();
+        for(Iterator<Course> i=slots.iterator();i.hasNext();){
+            Course c=i.next();
+            if(!seen.add(key(c)+":"+c.weeks[0]+":"+c.day+":"+c.periods[0]))i.remove();
+        }
+    }
+    private static void group(Map<String,List<Course>> groups,String id,Course c){
+        if(!groups.containsKey(id))groups.put(id,new ArrayList<Course>());
+        groups.get(id).add(c);
+    }
+    private static final Comparator<Course> ORDER=new Comparator<Course>(){
+        public int compare(Course a,Course b){
+            int week=Integer.compare(a.weeks[0],b.weeks[0]);
+            return week!=0?week:Integer.compare(a.periods[0],b.periods[0]);
+        }
+    };
+    // 只改组件的内存副本，原始指令由启动器负责迁移、备份。
+    static String bindLegacy(Object stored,String owner,String term,String cachedUser,String bound) {
+        Object items=stored instanceof Map ? ((Map<?,?>)stored).get("ops") : stored;
+        if (!(items instanceof List)) return bound;
+        for(Object item:(List<?>)items) {
+            if (!(item instanceof Map)) continue;
+            Map<?,?> m=(Map<?,?>)item;
+            if (!text(m,"owner").isEmpty() || !text(m,"term","termId").isEmpty()) continue;
+            boolean known=!owner.isEmpty() && !term.isEmpty() && owner.equals(cachedUser);
+            String scope=owner+":"+term;
+            if (bound.isEmpty()) bound=known?scope:"?";
+            if (!known || !bound.equals(scope)) markUnconfirmed(item);
+        }
+        return bound;
+    }
+    @SuppressWarnings("unchecked")
+    private static void markUnconfirmed(Object item) { ((Map<String,Object>)item).put("needsConfirm",true); }
 
-        for (int i = 0; i < ops.size(); i++) {
-            List<String> op = ops.get(i);
-            String type = get(op, "type", get(op, "op", ""));
-            if (getInt(op, "v", 1) == 2) {
-                int max = getInt(op, "totalWeeks", 21);
-                for (String key : new String[]{"weeks", "from.weeks", "to.weeks"}) {
-                    for (int week : ints(get(op, key, ""))) {
-                        if (week > max) throw new IllegalArgumentException("改课周次超出学期：第 " + week + " 周");
+    public static List<Course> apply(List<Course> courses,Object stored,String owner,String term,String start,int max){
+        List<Op> batch=new ArrayList<>();
+        if(stored instanceof Map){Map<?,?> m=(Map<?,?>)stored; require("2".equals(text(m,"v"))); stored=m.get("ops");}
+        require(stored instanceof List);
+        for(Object item:(List<?>)stored){
+            require(item instanceof Map); Map<?,?> m=(Map<?,?>)item;
+            if(Boolean.TRUE.equals(m.get("needsConfirm")) || !belongs(m,"owner",owner) || !belongs(m,"term",term) || !belongs(m,"termId",term)) continue;
+            batch.add(new Op(m,start,max));
+        }
+        List<Course> slots=new ArrayList<>();
+        for(Course c:courses) if(c!=null) expand(slots,c);
+        unique(slots);
+        for(Op op:batch){
+            if(op.type.equals("add")){
+                Course c=make(op.name,op.room,op.day,op.weeks,op.periods); c.ref=op.ref; c.teacher=op.teacher; c.cmd=true; expand(slots,c);
+            } else if(op.type.equals("move")){
+                Map<String,List<Course>> groups=new LinkedHashMap<>();
+                for(Course c:slots) if(op.hit(c)) group(groups,key(c),c);
+                for(List<Course> group:groups.values()){
+                    Collections.sort(group,ORDER);
+                    for(int i=0;i<group.size();i++){
+                        Course c=group.get(i);
+                        if(op.tw.length*op.tp.length>0){
+                            if(i>=op.tw.length*op.tp.length) break;
+                            c.weeks[0]=op.tw[i/op.tp.length]; c.periods[0]=op.tp[i%op.tp.length];
+                        }
+                        if(op.targetDay>0)c.day=op.targetDay;
+                        if(!op.targetRoom.isEmpty())c.room=op.targetRoom;
                     }
                 }
-                if ("stop".equals(type) || "move".equals(type) || "holiday".equals(type)) {
-                    out = instances(out, op, type);
-                    continue;
-                }
-            }
-            if ("add".equals(type)) {
-                Course a = make(get(op, "name", ""), get(op, "room", ""),
-                        getInt(op, "day", 0),
-                        ints(get(op, "weeks", "")), ints(get(op, "periods", "")));
-                a.teacher = get(op, "teacher", "");
-                a.ref = get(op, "courseRef", "");
-                a.cmd = true;      // 指令加进来的课永远带标记，与教务原始记录区分
-                out.add(a);
-            } else if ("stop".equals(type)) {
-                String nm = get(op, "name", "");
-                int day = getInt(op, "day", 0);
-                int[] wk = ints(get(op, "weeks", ""));
-                int[] ps = ints(get(op, "periods", ""));
-                List<Course> keep = new ArrayList<Course>();
-                for (int k = 0; k < out.size(); k++) {
-                    Course c = out.get(k);
-                    if (!match(c, nm, day, wk, ps)) keep.add(c);
-                }
-                out = keep;
-            } else if ("move".equals(type)) {
-                String nm = get(op, "name", "");
-                int fDay = getInt(op, "from.day", 0);
-                int[] fWk = ints(get(op, "from.weeks", ""));
-                int[] fPs = ints(get(op, "from.periods", ""));
-                int tDay = getInt(op, "to.day", 0);
-                int[] tWk = ints(get(op, "to.weeks", ""));
-                int[] tPs = ints(get(op, "to.periods", ""));
-                String tRoom = get(op, "to.room", "");
-                for (int k = 0; k < out.size(); k++) {
-                    Course c = out.get(k);
-                    if (!match(c, nm, fDay, fWk, fPs)) continue;
-                    if (tDay > 0) c.day = tDay;
-                    if (tWk.length > 0) c.weeks = tWk.clone();
-                    if (tPs.length > 0) c.periods = tPs.clone();
-                    if (tRoom.length() > 0) c.room = tRoom;
-                }
-            } else if ("holiday".equals(type)) {
-                int[] wk = ints(get(op, "weeks", ""));
-                if (wk.length == 0) continue;
-                List<Course> live = new ArrayList<Course>();
-                for (int k = 0; k < out.size(); k++) {
-                    Course c = out.get(k);
-                    List<Integer> rest = new ArrayList<Integer>();
-                    for (int w = 0; w < c.weeks.length; w++) {
-                        if (!has(wk, c.weeks[w])) rest.add(Integer.valueOf(c.weeks[w]));
-                    }
-                    if (rest.size() == 0) continue;          // 剔空了整条移除
-                    int[] nw = new int[rest.size()];
-                    for (int w = 0; w < nw.length; w++) nw[w] = rest.get(w).intValue();
-                    c.weeks = nw;
-                    live.add(c);
-                }
-                out = live;
-            }
-            /* 认不出的 type 一律跳过：一份坏指令不该让整张课表消失 */
+            } else for(Iterator<Course> i=slots.iterator();i.hasNext();)if(op.hit(i.next()))i.remove();
+            unique(slots);
         }
-        return out;
+        return merge(slots);
+    }
+    static boolean belongs(Map<?,?> m,String k,String value){ return text(m,k).isEmpty() || text(m,k).equals(clean(value)); }
+    static List<Course> merge(List<Course> slots){
+        Map<String,List<Course>> days=new LinkedHashMap<>();
+        for(Course c:slots) group(days,key(c)+":"+c.weeks[0]+":"+c.day,c);
+        Map<List<Object>,Course> blocks=new LinkedHashMap<>();
+        for(List<Course> day:days.values()){
+            Collections.sort(day,ORDER);
+            for(int i=0;i<day.size();){
+                Course c=day.get(i++); int p=c.periods[0];
+                while(i<day.size() && day.get(i).periods[0]==p+1 && c.room.equals(day.get(i).room)) {p++;i++;}
+                c.periods=ints(c.periods[0]+"-"+p);
+                Course prior=blocks.putIfAbsent(Arrays.asList(key(c),c.day,c.room,c.teacher,c.periods[0],p),c);
+                if(prior!=null){prior.weeks=Arrays.copyOf(prior.weeks,prior.weeks.length+1);prior.weeks[prior.weeks.length-1]=c.weeks[0];}
+            }
+        }
+        return new ArrayList<>(blocks.values());
+    }
+    // 旧扁平接口也走同一套校验与实例映射。
+    public static List<Course> apply(List<Course> courses,List<List<String>> ops){
+        List<Map<String,Object>> batch=new ArrayList<>();
+        if(ops!=null) for(List<String> kv:ops){
+            Map<String,Object> m=new HashMap<>(),from=new HashMap<>(),to=new HashMap<>();
+            for(int i=0;i<kv.size();i+=2){
+                String k=kv.get(i),v=kv.get(i+1); if(v.isEmpty())continue;
+                Map<String,Object> dest=k.startsWith("from.")?from:k.startsWith("to.")?to:m;
+                k=k.substring(k.indexOf('.')+1);
+                if(k.equals("weeks") || k.equals("periods")){
+                    require(v.matches("[0-9]+(?:[-,~][0-9]+)*")); List<Integer> values=new ArrayList<>();
+                    for(String part:v.split(",")){int[] a=ints(part);require(a.length>0);for(int n:a)values.add(n);} dest.put(k,values);
+                } else dest.put(k,k.equals("day")?Integer.valueOf(v):v);
+            }
+            if(!from.isEmpty())m.put("from",from); if(!to.isEmpty())m.put("to",to); batch.add(m);
+        }
+        return apply(courses,batch,"","","",21);
     }
 
-    /** 给诊断用的一句话，不算业务逻辑。 */
     public static String typeName(String type) {
         if ("add".equals(type)) return "加课";
         if ("stop".equals(type)) return "停课";
