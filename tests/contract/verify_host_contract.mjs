@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -69,6 +69,16 @@ function stripJsComments(src) {
 export function findHostCalls(rawSrc) {
   const src = esbuild.transformSync(rawSrc, { loader: 'js', minify: false, legalComments: 'none', target: 'chrome61' }).code;
   const calls = [];
+  // Also match bridge.call('method', ...) / call('method', ...) style calls
+  const bRe = /\b(?:bridge\.)?call\(\s*['"]([A-Za-z_$][\w$]*)['"]\s*(?:,([^)]*))?\)/g;
+  let bm;
+  while ((bm = bRe.exec(src)) !== null) {
+    const rest = (bm[2] || '').trim();
+    let argc = 1;
+    if (rest) { argc += rest.split(',').filter(x => x.trim()).length; }
+    const line = rawSrc.slice(0, src.length && bm.index).split('\n').length;
+    calls.push({ method: bm[1], argc, line, viaBridgeCall: true });
+  }
   const re = /\b(?:Host|host\.raw|bridge\.raw)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
   while ((m = re.exec(src)) !== null) {
@@ -110,7 +120,7 @@ function listJsFiles(dir, out = []) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2).filter(a => !a.startsWith('--'));
   const targetDirs = args.length ? args.map(d => path.resolve(ROOT, d)) : [path.join(ROOT, 'web', 'src')];
   const methods = extractHostMethods(fs.readFileSync(JAVA, 'utf8'));
@@ -130,6 +140,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       }
     }
   }
+  if (checked === 0 && !process.argv.includes('--allow-empty')) { console.error('[host-contract] FAIL: 扫描到 0 处 Host 调用，疑似未真正执行或目录为空'); process.exit(2); }
   console.log(`[host-contract] Java @JavascriptInterface 方法数=${methods.size}，扫描调用 ${checked} 处，问题 ${problems.length}`);
   for (const p of problems.slice(0, 60)) console.log('  ' + p);
   process.exit(problems.length ? 1 : 0);
