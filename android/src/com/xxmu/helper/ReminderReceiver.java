@@ -66,6 +66,16 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent != null && intent.hasExtra("id")) {
+            String id = intent.getStringExtra("id");
+            org.json.JSONObject item = ReminderScheduler.lookup(context, id);
+            if (item == null) return;
+            show(context, item.optString("title", item.optString("name")), item.optString("room"),
+                    item.optInt("mins", 15), item.optString("mode", MODE_ALARM),
+                    item.optString("type", item.optString("kind", KIND_CLASS)), item.optLong("due"),
+                    id, item.optString("body"), item.optString("tab"));
+            return;
+        }
         String name = intent == null ? null : intent.getStringExtra("name");
         String room = intent == null ? null : intent.getStringExtra("room");
         int mins = intent == null ? 15 : intent.getIntExtra("mins", 15);
@@ -108,6 +118,11 @@ public class ReminderReceiver extends BroadcastReceiver {
      */
     static void show(Context context, String name, String room, int mins, String modeRaw,
                      String kindRaw, long due) {
+        show(context, name, room, mins, modeRaw, kindRaw, due, kindRaw + ":" + name + ":" + due, "", "");
+    }
+
+    private static void show(Context context, String name, String room, int mins, String modeRaw,
+                             String kindRaw, long due, String eventId, String body, String tab) {
         final String mode = norm(modeRaw);
         final String kind = normKind(kindRaw);
         final boolean isClass = KIND_CLASS.equals(kind);
@@ -182,21 +197,24 @@ public class ReminderReceiver extends BroadcastReceiver {
         /* 短信方式：点通知 → 系统短信编辑页，正文写好，收件人空着。
          * smsto: 不带号码，多数 ROM 会开一条新短信让用户自己选联系人。
          * 用 getActivity 而不是 getBroadcast：这一步不该再回到我们自己的代码。 */
+        if (!body.isEmpty()) text = body;
+        int id = Math.abs(eventId.hashCode() % 2000000000);
         PendingIntent pi;
         int flags = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
         if (MODE_SMS.equals(mode)) {
             Intent sms = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"));
-            sms.putExtra("sms_body", smsBody(label, text, room, mins));
+            sms.putExtra("sms_body", smsBody(label, text, "", mins));
             sms.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            pi = PendingIntent.getActivity(context, (int) (System.currentTimeMillis() % 100000),
+            pi = PendingIntent.getActivity(context, id,
                     sms, flags | PendingIntent.FLAG_UPDATE_CURRENT);
         } else {
             Intent it = new Intent(context, MainActivity.class);
             it.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             /* v2.2.0：作业/考试那条点进去直接落到学习页，不是课表页。
              * 课表页对他此刻没用 —— 他要看的是「还有哪几件没交」。 */
-            if (!isClass) it.putExtra("xxmu_tab", "learn");
-            pi = PendingIntent.getActivity(context, 0, it, flags);
+            it.setData(Uri.parse("xxmu://notification/" + Uri.encode(eventId)));
+            it.putExtra("xxmu_tab", tab.isEmpty() ? (isClass ? "kb" : "learn") : tab);
+            pi = PendingIntent.getActivity(context, id, it, flags | PendingIntent.FLAG_UPDATE_CURRENT);
         }
 
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
@@ -220,10 +238,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         /* v2.2.0：id 分两类。原来的「取当前毫秒」完全够用，但作业提醒和课程提醒
          * 在同一分钟撞上时两者会互相覆盖（概率低，但用户只会看到「有一条不见了」）。
          * 现在课程用 1xxxx 段、作业/考试用 2xxxx 段，各自时间兜底。 */
-        int tail = (int) (System.currentTimeMillis() % 10000);
-        int id = (isClass ? 10000 : 20000) + tail;
         try {
-            nm.notify(id, b.build());
+            nm.notify(eventId, id, b.build());
         } catch (Throwable ignored) {
         }
     }

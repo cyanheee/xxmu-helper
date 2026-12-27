@@ -39,7 +39,7 @@ const IP_TAG = 'xxmu-pages-proxy-v1';
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'content-type,x-admin-key',
+  'access-control-allow-headers': 'content-type,x-admin-key,authorization,x-photo-id,x-photo-fp,idempotency-key,range',
   'access-control-allow-methods': 'GET,POST,OPTIONS'
 };
 
@@ -99,8 +99,29 @@ function parseRange(rv, total) {
   return { s: s, e: e };
 }
 
+function validSegment(headers,hash,range,cached=false) {
+  const sha=headers.get('x-apk-sha256')||'';
+  const m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers.get(cached?'x-apk-range':'content-range'));
+  if (!m||!Number.isSafeInteger(+m[3])||!/^[a-f0-9]{64}$/.test(sha)||!sha.startsWith(hash.toLowerCase())) return false;
+  const expected=parseRange(range,+m[3]);
+  return expected&&expected.s===+m[1]&&expected.e===+m[2]&&
+    Number(headers.get(cached?'x-apk-length':'content-length'))===expected.e-expected.s+1;
+}
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request,env,ctx) {
+    const u=new URL(request.url);
+    const r=await proxy(request,env,ctx);
+    const h=new Headers(r.headers);
+    h.set('x-content-type-options','nosniff');
+    h.set('referrer-policy','strict-origin-when-cross-origin');
+    if (!r.ok||u.pathname.startsWith('/v1/admin/')||u.pathname.startsWith('/admin')) {
+      h.set('cache-control','no-store');
+      if (u.pathname.startsWith('/v1/admin/')) h.delete('access-control-allow-origin');
+    }
+    return new Response(r.body,{status:r.status,headers:h});
+  }
+};
+async function proxy(request, env, ctx) {
     const u = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
@@ -121,6 +142,7 @@ export default {
      * 用 env.ASSETS 是 Pages Functions 提供的静态资源绑定；
      * 万一没绑定（很老的运行时），退回 fetch(request) 让平台自己处理。 */
     const p = u.pathname;
+    if (!['GET','POST','HEAD'].includes(request.method)) return new Response(null,{status:405,headers:{allow:'GET, POST, HEAD'}});
     /* 只有 `/v1/` 开头才是接口。注意根路径 `/` **不是** API ——
      * 那正是官网首页。Worker 自己的根路径接口（返回 name/ver）
      * 只在直连 workers.dev 时有人用，经 Pages 的根路径一律当官网。 */
@@ -215,13 +237,13 @@ export default {
      * 拖到 3.1s（-80%）；而 App 内下载按 4 段走，带 Range 的段才有收益。
      * 单流交给 Worker 层那份全量缓存（第二次起仍省 KV），行为与改写前一致。 */
     const versionedApk = (p === '/v1/apk' && request.method === 'GET'
-      && qv.length >= 8 && /^[0-9a-f]+$/i.test(qv) && rvAll !== '');
+      && [12,64].includes(qv.length) && /^[0-9a-f]+$/i.test(qv) && rvAll !== '');
     if (versionedApk) {
       const rv = rvAll;
       const ck = new Request(u.origin + u.pathname + '?v=' + qv + '&r=' + encodeURIComponent(rv),
         { method: 'GET' });
       const hit = await cacheMatch(ck);
-      if (hit) {
+      if (hit&&validSegment(hit.headers,qv,rv,true)) {
         const oh = new Headers();
         copyHeaders(hit, ['content-type', 'content-disposition', 'cache-control',
           'accept-ranges', 'etag', 'x-apk-sha256', 'x-apk-ver'], oh);
@@ -262,7 +284,18 @@ export default {
        * 于是整串当成错误消息弹给学生：「上传失败：<!DOCTYPE html>...」。
        * 现在明确回 413 + JSON，客户端那条 `j.optString("msg")` 才有东西可读。 */
       try {
-        init.body = await request.arrayBuffer();
+        const max=p==='/v1/admin/upload'?24*1024*1024:p==='/v1/photo'?1600*1024:65536;
+        if (Number(request.headers.get('content-length'))>max) throw Error();
+        const reader=request.body?.getReader(),chunks=[];
+        let size=0;
+        while (reader) {
+          const {done,value}=await reader.read();
+          if (done) break;
+          size+=value.byteLength;
+          if (size>max) {await reader.cancel();throw Error();}
+          chunks.push(value);
+        }
+        init.body=new Blob(chunks);
       } catch (e) {
         return new Response(JSON.stringify({
           ok: false,
@@ -280,7 +313,7 @@ export default {
       r = await fetch(target, init);
     } catch (e) {
       return new Response(JSON.stringify({
-        success: false, error: 'upstream', detail: String(e)
+        ok:false,error:'服务暂时不可用',requestId:crypto.randomUUID()
       }), {
         status: 502,
         headers: Object.assign({ 'content-type': 'application/json; charset=utf-8' }, CORS)
@@ -296,7 +329,7 @@ export default {
     // 这段是哪一段，拼不起来，只能退化成单流——那就等于没做分段。
     // x-edge 是上游 Cache API 的命中标记（hit/miss），留着它才能在线上
     // 直接验证「边缘缓存到底生效没生效」，否则只能靠猜。
-    ['content-type', 'cache-control', 'content-disposition',
+    ['content-type', 'cache-control', 'content-disposition','location','allow',
      'content-length', 'content-encoding',
      'accept-ranges', 'content-range', 'etag', 'x-edge',
      'x-apk-sha256', 'x-apk-ver', 'x-apk-cache'].forEach(function (k) {
@@ -309,11 +342,13 @@ export default {
      * 只在 200/206 且响应头明确是 versioned（Worker 判定通过）时存，
      * 免得把 404 / 502 / 旧包错误地固化一年。
      * 206 要包成 200 存（Cache API 不接受 206），段范围另存 x-apk-range。 */
-    if (versionedApk && (r.status === 200 || r.status === 206)) {
+    if (p==='/v1/apk'&&rvAll) out.set('cache-control','no-store');
+    if (versionedApk && r.status===206 && validSegment(r.headers,qv,rvAll) && !/no-store/i.test(r.headers.get('cache-control'))) {
       // 先 clone 一份：arrayBuffer() 会消费 body，异常时还要能退回原响应。
       const backup = r.clone();
       try {
         const bytes = await r.arrayBuffer();
+        if (bytes.byteLength!==Number(out.get('content-length'))) throw Error();
         const rv = String(request.headers.get('range') || '').trim();
         const ck = new Request(u.origin + u.pathname + '?v=' + qv + '&r=' + encodeURIComponent(rv),
           { method: 'GET' });
@@ -323,6 +358,7 @@ export default {
         ch.set('x-apk-length', String(bytes.byteLength));
         if (r.status === 206) ch.set('x-apk-range', String(r.headers.get('content-range') || ''));
         ch.set('cache-control', 'public, max-age=' + APK_TTL + ', immutable');
+        out.set('cache-control',ch.get('cache-control'));
         await cacheStore(ck, new Response(bytes.slice(0), { status: 200, headers: ch }));
         out.set('x-pages-cache', 'miss');
         return new Response(bytes, { status: r.status, headers: out });
@@ -333,5 +369,4 @@ export default {
     }
 
     return new Response(r.body, { status: r.status, headers: out });
-  }
-};
+}

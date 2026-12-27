@@ -93,6 +93,10 @@ def encode_payload(plain: str, token: str = "00000") -> dict:
 
 
 def post(plain_params: str, token: str = "00000", timeout: int = 25) -> str:
+    import sys
+    if ('--i-understand-insecure' not in sys.argv or
+            urllib.parse.urlsplit(BASE).hostname not in ('127.0.0.1', '::1')):
+        raise RuntimeError('已禁用明文登录。仅限回环测试地址和虚构账号，需 --i-understand-insecure')
     data = urllib.parse.urlencode(encode_payload(plain_params, token)).encode()
     req = urllib.request.Request(
         BASE, data=data,

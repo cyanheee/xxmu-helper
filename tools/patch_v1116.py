@@ -1,3 +1,4 @@
+# 已归档废弃：仅供查阅旧版本迁移历史，请勿在当前代码上运行。
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """把 app.js 里 v1.1.0~v1.1.15 的结算两块（endWaterAndSettle + openSettle）

@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- v2.22.2：取件短信聚合——读本机取件通知短信，一次覆盖淘宝/拼多多/京东，
          不依赖各平台登录态。用户主动点「读短信」才授权读取，只读取件相关短信。 -->
+    <!-- 仅经用户授权后在本机从收件箱识别取件码。 -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <!-- 相机只用于扫饮水机二维码；没有相机的设备照样能装（用相册选图） -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -91,14 +92,14 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.Holo.Light.NoActionBar" />
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
         <activity
             android:name=".ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Holo.NoActionBar.Fullscreen" />
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
         <!-- v1.1.35：课程提醒的广播接收者。缺了这一段，AlarmManager 到点发出的
              广播没有任何接收者，通知永远不会出现——v1.1.27~v1.1.34 的「课程提醒」
@@ -117,6 +118,8 @@
             android:exported="true"
             android:directBootAware="false">
             <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

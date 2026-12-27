@@ -28,13 +28,15 @@ public class BootReceiver extends BroadcastReceiver {
         if (a == null) return;
         if (!Intent.ACTION_BOOT_COMPLETED.equals(a)
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)
+                && !Intent.ACTION_TIME_CHANGED.equals(a)
+                && !Intent.ACTION_TIMEZONE_CHANGED.equals(a)
                 && !"android.intent.action.QUICKBOOT_POWERON".equals(a)) {
             return;
         }
-        try {
-            ReminderScheduler.restore(context.getApplicationContext());
-        } catch (Throwable ignored) {
-            // 开机广播里不能崩：崩了系统下次可能不再投递
-        }
+        PendingResult result = goAsync();
+        new Thread(new Runnable() { public void run() {
+            try { ReminderScheduler.restore(context.getApplicationContext()); }
+            finally { result.finish(); }
+        } }, "restore-reminders").start();
     }
 }

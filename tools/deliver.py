@@ -1,26 +1,4 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""把项目产物送到「用户真正会去看的地方」。
-
-为什么需要这个脚本
-==================
-用户是这么报的：「我咋没看见出包在哪」。
-原因是**「桌面」有两个**，而我一直往错的那个放：
-  · `D:\\dsh\\DSH Desktop\\`  —— 这是 DSH 的工作目录，名字里带 Desktop，但它不是桌面
-  · `C:\\Users\\<用户>\\Desktop\\` —— 这才是他在资源管理器里看到的桌面
-2026-11-05 用户点名：「以后这个项目的文件放在桌面新建一个叫 xxmuhelper 的文件夹里」。
-所以交付路径统一走这里，不再散落在两个「桌面」上。
-
-用法
-    python tools/deliver.py                    # 把 apk/ 里最新的包和 STATE.md 送过去
-    python tools/deliver.py --apk apk/x.apk    # 指定某个包
-    python tools/deliver.py --no-apk           # 只更新状态文档
-    python tools/deliver.py --print            # 只看目标路径，不动文件
-
-判定「送达成功」的标准（不是「文件复制了」）
-    逐字节 hash 比对源与目标；不一致就 exit 1。
-    —— 「文件生成了」≠「文件对」，这条在本项目上已经犯过四次。
-"""
+"""按指定路径交付已验包，--no-apk 单独交付状态。"""
 import argparse
 import hashlib
 import os
@@ -62,20 +40,6 @@ def sha(path):
     return hashlib.sha256(open(path, 'rb').read()).hexdigest()
 
 
-def latest_apk():
-    if not os.path.isdir(APK_DIR):
-        return None
-    cands = [f for f in os.listdir(APK_DIR) if f.endswith('.apk')]
-
-    def key(f):
-        m = re.search(r'v(\d+)\.(\d+)\.(\d+)', f)
-        return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
-
-    if not cands:
-        return None
-    return os.path.join(APK_DIR, sorted(cands, key=key)[-1])
-
-
 def send(src, dst, label):
     """复制并**校验**。返回 (ok, 说明)。"""
     if not os.path.exists(src):
@@ -93,6 +57,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--apk', default='')
     ap.add_argument('--no-apk', action='store_true')
+    ap.add_argument('--no-state', action='store_true')
     ap.add_argument('--print', action='store_true')
     a = ap.parse_args()
 
@@ -102,13 +67,15 @@ def main():
         print('交付目录  :', dst_dir)
         print('存在      :', os.path.isdir(dst_dir))
         return 0
+    if not a.no_apk and not a.apk:
+        ap.error('请明确指定 --apk')
 
     os.makedirs(dst_dir, exist_ok=True)
     bad = 0
 
     # ---- 1. APK ----
     if not a.no_apk:
-        src = a.apk or latest_apk()
+        src = a.apk
         if not src:
             print('[--] apk/ 里没有安装包，跳过')
         else:
@@ -128,7 +95,9 @@ def main():
 
     # ---- 2. 状态文档 ----
     st = os.path.join(ROOT, 'STATE.md')
-    if os.path.exists(st):
+    if not a.no_state and not os.path.isfile(st):
+        raise SystemExit('尚未生成 STATE.md')
+    if not a.no_state:
         ok, msg = send(st, os.path.join(dst_dir, '河医大助手-当前状态.md'), 'STATE.md')
         print(('[OK] ' if ok else '[!!] ') + msg)
         if not ok:

@@ -85,7 +85,7 @@ public final class WidgetDue {
         public int kind;
         public String name = "";
         public String course = "";
-        public long dueTs;
+        public long dueTs, startTs;
         public String status = "";
         public boolean upcoming;
 
@@ -95,6 +95,7 @@ public final class WidgetDue {
             x.name = name;
             x.course = course;
             x.dueTs = dueTs;
+            x.startTs = startTs;
             x.status = status;
             x.upcoming = upcoming;
             return x;
@@ -196,7 +197,9 @@ public final class WidgetDue {
         if (it == null) return "";
         String nm = it.name == null ? "" : it.name.trim();
         if (nm.length() == 0) nm = "\u672a\u547d\u540d\u4f5c\u4e1a";      // 未命名作业
-        String left = leftText(it.dueTs, nowSec);
+        boolean starts = it.kind == KIND_EXAM && it.startTs > nowSec;
+        String left = leftText(starts ? it.startTs : it.dueTs, nowSec);
+        if (!left.isEmpty()) left = (starts ? "距开考" : "距截止") + left;
         String body = markOf(it.kind, it.upcoming) + nm;
         if (left.length() > 0) body = body + " \u00b7 " + left;           // " · "
         return body;

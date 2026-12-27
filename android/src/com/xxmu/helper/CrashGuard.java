@@ -30,12 +30,13 @@ final class CrashGuard {
     static void install(final Context ctx) {
         if (installed) return;
         installed = true;
+        final Context app = ctx.getApplicationContext();
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override
             public void uncaughtException(Thread t, Throwable e) {
                 try {
-                    write(ctx, t, e);
+                    write(app, t, e);
                 } catch (Throwable ignored) {
                 }
                 if (prev != null) prev.uncaughtException(t, e);
@@ -61,7 +62,10 @@ final class CrashGuard {
             try {
                 // 只留最近一次，避免无限增长
                 out = new FileOutputStream(f, false);
-                out.write(sw.toString().getBytes("UTF-8"));
+                byte[] bytes = sw.toString().replaceAll("(?i)(https?://[^?\\s]+)\\?[^\\s]*", "$1?***")
+                        .replaceAll("(?<![0-9])[0-9]{11}(?![0-9])", "***********").getBytes("UTF-8");
+                int start = Math.max(0, bytes.length - 65536);
+                out.write(bytes, start, bytes.length - start);
                 out.flush();
             } finally {
                 if (out != null) try { out.close(); } catch (Exception ignored) {}

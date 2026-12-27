@@ -36,148 +36,96 @@ final class Http {
                 body, cookie, contentType, referer, null);
     }
 
-    /* ==================== 受控重定向（v1.1.83） ====================
-     *
-     * 为什么不再交给 setInstanceFollowRedirects(true)：
-     *
-     *   Android 的 HttpURLConnection 底下是 OkHttp。打开自动跟随后，只要服务端
-     *   连环 302，OkHttp 就会一直追，追到第 21 跳时抛
-     *       ProtocolException: Too many follow-up requests: 21
-     *   而且**一个 3xx 的 Location 都不会回给调用方** —— 前端只拿到这一行 ERR
-     *   文本，看不出「从哪跳到哪、为什么停」。
-     *
-     *   知到（智慧树）的作业清单接口就是这个现象：课程列表 200 正常解密，
-     *   作业清单 2 次请求全部 code=-1 且只写 ProtocolException，抽出 0 条。
-     *
-     *   更隐蔽的一半：OkHttp 跟跳时把 Cookie 头原样搬过去（它不做域名匹配），
-     *   一旦跨到别的域，那串 Cookie 就是脏的 → 服务端又 302 回登录页 → 再 302
-     *   回来 —— 环就是这么形成的。真正该做的是**每一跳按新 URL 重新取 Cookie**。
-     *
-     * 所以这里改成：自己跟、最多 MAX_REDIRECTS 跳、每跳按新 URL 重取 Cookie、
-     * 超限时把整条跳转链写进错误文本，让用户/诊断一眼看到实情。
-     */
     static final int MAX_REDIRECTS = 5;
-
-    /** 按 URL 现取 Cookie 的回调；MainActivity 用 CookieManager 实现它。 */
-    interface CookieSource {
-        String cookieFor(String url);
-    }
-
-    /**
-     * 通用请求。
-     *
-     * @param method       GET / POST
-     * @param body         已编码好的请求体（urlencoded 字符串或原始文本），null 表示无体
-     * @param contentType  Content-Type，null 表示不设
-     * @param extraHeaders 附加头，格式 "k: v\nk: v"，可为 null
-     */
-    static String request(String url, String method, String body, String cookie,
-                          String contentType, String referer, String extraHeaders) {
-        return request(url, method, body, cookie, contentType, referer, extraHeaders, null);
-    }
-
-    /**
-     * 通用请求 + 跨域重定向时按新 URL 重取 Cookie。
-     *
-     * @param cookieSource 每次跳转后用它取新域名下的 Cookie；null 表示沿用原 Cookie
-     */
-    static String request(String url, String method, String body, String cookie,
-                          String contentType, String referer, String extraHeaders,
-                          CookieSource cookieSource) {
-        HttpURLConnection c = null;
-        /* 正常读完 = 这条连接可以还回池子（见 finally 的长注释）。 */
-        boolean reusable = false;
-        String curUrl = url;
-        String curMethod = method;
-        String curBody = body;
-        String curCookie = cookie;
-        StringBuilder chain = new StringBuilder();
-        try {
-            for (int hop = 0; ; hop++) {
-                c = open(curUrl, curMethod, curBody, curCookie,
-                        contentType, referer, extraHeaders);
-                int code = c.getResponseCode();
-
-                String loc = null;
-                if (code == 301 || code == 302 || code == 303
-                        || code == 307 || code == 308) {
-                    loc = c.getHeaderField("Location");
-                }
-                if (loc == null || loc.length() == 0) {
-                    String out = readResponse(c);   // 内部已把响应流读完并 close
-                    reusable = true;                // 完整响应：这条连接可以留池复用
-                    return out;
-                }
-
-                /* 先把这个 3xx 的响应体读完并关流，再断开，否则连接不能还池 */
-                try { readResponse(c); } catch (Exception ignored) {}
+    public interface CookieProvider { String cookiesFor(String targetUrl); }
+    interface CookieSource { String cookieFor(String url); }
+    static final class Call {
+        volatile boolean cancelled;
+        private final java.util.Set<HttpURLConnection> active = java.util.Collections.newSetFromMap(
+                new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
+        void register(HttpURLConnection c) throws java.io.IOException {
+            active.add(c);
+            if (cancelled) {
+                active.remove(c);
                 c.disconnect();
-                c = null;
-
-                String next = resolve(curUrl, loc);
-                chain.append(hop == 0 ? "" : " \u2192 ")
-                     .append(code).append(' ').append(next);
-
-                /* hop 从 0 起：hop==MAX_REDIRECTS 表示已经跟满上限、这一跳不再跟。
-                 * 此时收到的 3xx 次数是 hop+1（含最初那一次），文案里据实写清，
-                 * 免得用户看到「超过 5 跳」却数出 6 条记录而对不上。 */
-                if (hop + 1 > MAX_REDIRECTS) {
-                    return "ERR:TooManyRedirects:连转 " + (hop + 1)
-                            + " 次仍未落地（最多跟 " + MAX_REDIRECTS
-                            + " 跳），跳转链：" + chain;
-                }
-                /* 301/302 对 POST 按浏览器惯例降级成 GET；307/308 保持方法与体 */
-                if (code == 303 || ((code == 301 || code == 302)
-                        && !"GET".equalsIgnoreCase(curMethod)
-                        && !"HEAD".equalsIgnoreCase(curMethod))) {
-                    curMethod = "GET";
-                    curBody = null;
-                }
-                /* 关键：跨域以后 Cookie 必须按新域名重取，不能把旧域的带过去 */
-                if (cookieSource != null) {
-                    String nk = cookieSource.cookieFor(next);
-                    curCookie = nk == null ? "" : nk;
-                }
-                curUrl = next;
+                throw new java.io.InterruptedIOException("Cancelled");
             }
-        } catch (Exception e) {
-            return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage()
-                    + (chain.length() > 0 ? "（跳转链：" + chain + "）" : "");
-        } finally {
-            /* ============ 不要在成功路径上 disconnect ============
-             *
-             * 学生的体感问题是「更新弹窗要等一两秒才出来」。
-             * 那个弹窗背后是 GET /v1/config，它本身只有 2 KB，
-             * 服务端也早有 60 秒边缘缓存（x-edge: hit 实测为真），
-             * 命中缓存仍要 0.6~1.1 秒 —— 时间几乎全花在 TLS 握手上：
-             * 本机实测同一域名的 TLS 段 200~2150ms，而 TTFB 只有 40~90ms。
-             *
-             * 为什么每次都握手？因为这里以前无条件 c.disconnect()。
-             * Android 的 HttpURLConnection.disconnect() 会把底层 socket
-             * 从 keep-alive 池里摘掉并关掉，下一次请求就只能重新 TCP+TLS。
-             * readResponse() 已经在 finally 里把输入流读完并 close 了，
-             * 响应体完整读过、流已关闭，这条连接本来是可以复用的。
-             *
-             * 所以：正常返回就不碰它，让池子留着；异常路径仍然断
-             * （半截响应、超时、reset 的连接不能还给池子）。
-             * 这也是 JDK 文档给的标准用法：读了流就别 disconnect。 */
-            if (c != null && !reusable) c.disconnect();
+        }
+        boolean isActive() { return !active.isEmpty(); }
+        void cancel() {
+            cancelled = true;
+            for (HttpURLConnection connection : active) connection.disconnect();
+
         }
     }
 
-    /**
-     * 建立一条连接并把请求头/请求体写好。调用方负责读响应、断开。
-     *
-     * 重定向在这里被显式关掉（setInstanceFollowRedirects(false)）：跟跳由
-     * request() 的主循环自己做，这样每一跳都能换 Cookie、也能把跳转链记下来。
-     */
-    private static HttpURLConnection open(String url, String method, String body,
-                                          String cookie, String contentType,
-                                          String referer, String extraHeaders)
-            throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(TIMEOUT);
-        c.setReadTimeout(TIMEOUT);
+    static String request(String url, String method, String body, String cookie,
+                          String type, String ref, String headers) {
+        return request(url, method, body, cookie, type, ref, headers, null);
+    }
+
+    static String request(String url, String method, String body, String cookie,
+                          String type, String ref, String headers, CookieSource source) {
+        return request(url, method, body, type, ref, headers,
+                new CookieProvider() { public String cookiesFor(String target) { return source != null ? source.cookieFor(target) :
+                        (OriginPolicy.origin(url).equals(OriginPolicy.origin(target)) ? cookie : ""); } }, 45000, new Call());
+    }
+
+    private static int remaining(long deadline) throws java.net.SocketTimeoutException {
+        long ms = (deadline - System.nanoTime()) / 1000000;
+        if (ms <= 0) throw new java.net.SocketTimeoutException();
+        return (int)Math.min(ms, TIMEOUT);
+    }
+
+    static String request(String url, String method, String body, String type, String ref,
+                          String headers, CookieProvider cookies, int overallTimeoutMs, Call call) {
+        long deadline = System.nanoTime() + overallTimeoutMs * 1000000L;
+        try {
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                if (OriginPolicy.origin(url).isEmpty()) return "ERR:InvalidUrl";
+                if (call.cancelled) return "ERR:Cancelled";
+                String cookie = cookies == null ? "" : cookies.cookiesFor(url);
+                HttpURLConnection c = (HttpURLConnection)new URL(url).openConnection();
+                call.register(c);
+                try {
+                    if (call.cancelled) return "ERR:Cancelled";
+                    configure(c, method, body, cookie, type, ref, headers, deadline);
+                    c.setReadTimeout(remaining(deadline));
+                    int code = c.getResponseCode();
+                    String loc = c.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty() || !(code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
+                        String result = readResponse(c, deadline);
+                        return call.cancelled ? "ERR:Cancelled" : result;
+                    }
+                    String next = resolve(url, loc);
+                    OriginPolicy.Redirect policy = OriginPolicy.redirectPolicy(url, next, method,
+                            body != null && !body.isEmpty() && !"GET".equalsIgnoreCase(method), code);
+                    if (policy == OriginPolicy.Redirect.BLOCK) return "ERR:CrossOriginRedirectBlocked";
+                    if (!OriginPolicy.origin(url).equals(OriginPolicy.origin(next))) {
+                        headers = null;
+                        ref = null;
+                    }
+                    if (policy == OriginPolicy.Redirect.FOLLOW_WITHOUT_BODY) {
+                        method = "GET";
+                        body = null;
+                        type = null;
+                    }
+                    url = next;
+                } finally {
+                    call.active.remove(c);
+                    c.disconnect();
+                }
+            }
+            return "ERR:TooManyRedirects:跳转次数超过限制";
+        } catch (Exception e) {
+            return call.cancelled ? "ERR:Cancelled" : "ERR:" + e.getClass().getSimpleName();
+        }
+    }
+
+    private static void configure(HttpURLConnection c, String method, String body, String cookie,
+                                  String contentType, String referer, String extraHeaders, long deadline) throws Exception {
+        c.setConnectTimeout(remaining(deadline));
+        c.setReadTimeout(remaining(deadline));
         c.setRequestProperty("User-Agent", UA);
         c.setRequestProperty("Accept", "*/*");
         c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
@@ -222,12 +170,9 @@ final class Http {
             }
             byte[] out = body.getBytes("UTF-8");
             c.setFixedLengthStreamingMode(out.length);
-            OutputStream os = c.getOutputStream();
-            os.write(out);
-            os.flush();
-            os.close();
+            try (OutputStream os = c.getOutputStream()) { os.write(out); }
         }
-        return c;
+
     }
 
     /** 用 base 把 Location 解析成绝对 URL；解析不了就原样返回。 */
@@ -255,6 +200,10 @@ final class Http {
      */
     static String postMultipart(String url, String kvBody, String cookie,
                                 String referer, String extraHeaders) {
+        return postMultipart(url, kvBody, cookie, referer, extraHeaders, new Call());
+    }
+
+    static String postMultipart(String url, String kvBody, String cookie, String referer, String extraHeaders, Call call) {
         String boundary = "----XXMU" + Long.toHexString(System.nanoTime());
         StringBuilder sb = new StringBuilder();
         if (kvBody != null && kvBody.length() > 0) {
@@ -270,8 +219,8 @@ final class Http {
             }
         }
         sb.append("--").append(boundary).append("--\r\n");
-        return request(url, "POST", sb.toString(), cookie,
-                "multipart/form-data; boundary=" + boundary, referer, extraHeaders);
+        return request(url, "POST", sb.toString(), "multipart/form-data; boundary=" + boundary,
+                referer, extraHeaders, new CookieProvider() { public String cookiesFor(String u) { return OriginPolicy.origin(url).equals(OriginPolicy.origin(u)) ? cookie : ""; } }, 45000, call);
     }
 
     private static void applyExtra(HttpURLConnection c, String extraHeaders) {
@@ -281,7 +230,8 @@ final class Http {
             if (i <= 0) continue;
             String k = line.substring(0, i).trim();
             String v = line.substring(i + 1).trim();
-            if (k.length() > 0) c.setRequestProperty(k, v);
+            if (k.matches("[A-Za-z0-9_-]+") && !k.matches("(?i)Cookie2?|Host|Content-Length|Transfer-Encoding")
+                    && v.indexOf('\r') < 0) c.setRequestProperty(k, v);
         }
     }
 
@@ -329,6 +279,7 @@ final class Http {
             c.setConnectTimeout(20000);
             // 上传比下载慢得多：4G 上传 8 MB 要几十秒，给足时间。
             c.setReadTimeout(120000);
+            c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("Accept", "*/*");
@@ -351,7 +302,7 @@ final class Http {
             in = null;
             return readResponse(c);
         } catch (Exception e) {
-            return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+            return "ERR:" + e.getClass().getSimpleName();
         } finally {
             if (os != null) { try { os.close(); } catch (Exception ignored) {} }
             if (in != null) { try { in.close(); } catch (Exception ignored) {} }
@@ -384,6 +335,7 @@ final class Http {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(20000);
             c.setReadTimeout(90000);
+            c.setInstanceFollowRedirects(false);
             c.setRequestMethod("POST");
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("Accept", "*/*");
@@ -405,7 +357,7 @@ final class Http {
             in = null;
             return readResponse(c);
         } catch (Exception e) {
-            return "ERR:" + e.getClass().getSimpleName() + ":" + e.getMessage();
+            return "ERR:" + e.getClass().getSimpleName();
         } finally {
             if (os != null) { try { os.close(); } catch (Exception ignored) {} }
             if (in != null) { try { in.close(); } catch (Exception ignored) {} }
@@ -455,14 +407,18 @@ final class Http {
      */
     static long downloadToFile(String url, java.io.File dst,
                                final Progress onProgress) throws Exception {
-        long total = probeLength(url);
+        return downloadToFile(url, dst, onProgress, new Call());
+    }
+
+    static long downloadToFile(String url, java.io.File dst, Progress onProgress, Call call) throws Exception {
+        long total = probeLength(url, call);
         if (total <= 0) {
             // 服务端不给 Range（或这个包太小，分段没意义）：单流老路。
-            return downloadSingle(url, dst, onProgress);
+            return downloadSingle(url, dst, onProgress, call);
         }
 
         final int n = (total < 256 * 1024) ? 1 : SEGMENTS;
-        if (n == 1) return downloadSingle(url, dst, onProgress);
+        if (n == 1) return downloadSingle(url, dst, onProgress, call);
 
         /* 每段的 [起, 止] 与读取游标。
          *
@@ -505,12 +461,12 @@ final class Http {
                         for (int attempt = 0; attempt < 3; attempt++) {
                             if (cursor[seg] > segTo[seg]) return;   // 已经拿全了
                             try {
-                                fetchRange(url, raf, cursor, segFrom, segTo, seg, total, onProgress);
+                                fetchRange(url, raf, cursor, segFrom, segTo, seg, total, onProgress, call);
                                 if (cursor[seg] > segTo[seg]) return;
                                 throw new Exception("分段没拿全，还差 "
                                         + (segTo[seg] - cursor[seg] + 1) + " 字节");
                             } catch (Exception e) {
-                                if (attempt == 2) { err.compareAndSet(null, e); return; }
+                                if (call.cancelled || attempt == 2 || cursor[seg] > segTo[seg]) { err.compareAndSet(null, e); return; }
                                 try { Thread.sleep(500L * (attempt + 1)); }
                                 catch (InterruptedException ie) {
                                     Thread.currentThread().interrupt();
@@ -551,10 +507,11 @@ final class Http {
      * 用 "bytes=0-0" 而不是 HEAD：HEAD 在 Cloudflare 上不一定被正确处理，
      * 而 Range 请求本身就能拿到 content-range: bytes 0-0/TOTAL。
      */
-    private static long probeLength(String url) {
+    private static long probeLength(String url, Call call) throws Exception {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
+            call.register(c);
             c.setConnectTimeout(15000);
             c.setReadTimeout(20000);
             c.setRequestProperty("User-Agent", UA);
@@ -564,14 +521,10 @@ final class Http {
             int code = c.getResponseCode();
             if (code != 206) return -1;
             String cr = c.getHeaderField("Content-Range");
-            if (cr == null) return -1;
-            int slash = cr.lastIndexOf('/');
-            if (slash < 0) return -1;
-            return Long.parseLong(cr.substring(slash + 1).trim());
-        } catch (Exception e) {
-            return -1;
+            if (cr == null || !cr.matches("(?i)bytes 0-0/[1-9][0-9]*")) throw new java.io.IOException("分段探测范围不符");
+            return Long.parseLong(cr.substring(cr.indexOf('/') + 1));
         } finally {
-            if (c != null) c.disconnect();
+            if (c != null) { call.active.remove(c); c.disconnect(); }
         }
     }
 
@@ -585,13 +538,14 @@ final class Http {
      */
     private static void fetchRange(String url, java.io.RandomAccessFile raf,
                                    long[] cursor, long[] segFrom, long[] segTo,
-                                   int seg, long total, Progress onProgress) throws Exception {
+                                   int seg, long total, Progress onProgress, Call call) throws Exception {
         long from = cursor[seg];
         long to = segTo[seg];
         HttpURLConnection c = null;
         InputStream in = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
+            call.register(c);
             c.setConnectTimeout(15000);
             c.setReadTimeout(25000);
             c.setRequestProperty("User-Agent", UA);
@@ -600,14 +554,17 @@ final class Http {
             c.setRequestProperty("Range", "bytes=" + from + "-" + to);
             int code = c.getResponseCode();
             if (code != 206) throw new Exception("分段请求返回 HTTP " + code);
-            /* 不解析 content-range 右端去"修正" to：读循环本来就只读到流结束，
-             * 服务端少给了多少，上层看到 cursor[seg] <= segTo[seg] 就会再要一次。
-             * 多写一段解析反而要关心边界，出错时更难查。 */
+            String expected = "bytes " + from + "-" + to + "/" + total;
+            if (!expected.equalsIgnoreCase(c.getHeaderField("Content-Range"))) throw new java.io.IOException("分段范围不符");
             in = c.getInputStream();
             byte[] buf = new byte[32 * 1024];
             long pos = from;
             int n;
             while ((n = in.read(buf)) > 0) {
+                if (n > to - pos + 1) {
+                    cursor[seg] = from;
+                    throw new java.io.IOException("分段过长");
+                }
                 synchronized (raf) {
                     raf.seek(pos);
                     raf.write(buf, 0, n);
@@ -619,7 +576,7 @@ final class Http {
             cursor[seg] = pos;
         } finally {
             if (in != null) { try { in.close(); } catch (Exception ignored) {} }
-            if (c != null) c.disconnect();
+            if (c != null) { call.active.remove(c); c.disconnect(); }
         }
     }
 
@@ -635,12 +592,13 @@ final class Http {
 
     /** 单流下载（原实现，保留作为 Range 不可用时的退路） */
     private static long downloadSingle(String url, java.io.File dst,
-                                       Progress onProgress) throws Exception {
+                                       Progress onProgress, Call call) throws Exception {
         HttpURLConnection c = null;
         InputStream in = null;
         java.io.FileOutputStream out = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
+            call.register(c);
             c.setConnectTimeout(20000);
             c.setReadTimeout(120000);
             c.setRequestProperty("User-Agent", UA);
@@ -648,10 +606,10 @@ final class Http {
             c.setRequestProperty("Accept-Encoding", "identity");   // 不要 gzip，直接落盘
             c.setInstanceFollowRedirects(true);
             int code = c.getResponseCode();
-            if (code >= 400) {
+            if (code != 200) {
                 throw new Exception("HTTP " + code);
             }
-            long total = c.getContentLength();
+            long total = c.getContentLengthLong();
             in = c.getInputStream();
             out = new java.io.FileOutputStream(dst);
             byte[] buf = new byte[64 * 1024];
@@ -661,17 +619,23 @@ final class Http {
                 out.write(buf, 0, n);
                 acc += n;
                 if (onProgress != null) onProgress.on(acc, total);
+                if (call.cancelled) throw new java.io.InterruptedIOException("Cancelled");
             }
             out.flush();
+            if (total >= 0 && total != acc) throw new java.io.IOException("下载长度不符");
             return acc;
         } finally {
             if (out != null) { try { out.close(); } catch (Exception ignored) {} }
             if (in != null) { try { in.close(); } catch (Exception ignored) {} }
-            if (c != null) c.disconnect();
+            if (c != null) { call.active.remove(c); c.disconnect(); }
         }
     }
 
     private static String readResponse(HttpURLConnection c) throws Exception {
+        return readResponse(c, System.nanoTime() + 120000000000L);
+    }
+
+    private static String readResponse(HttpURLConnection c, long deadline) throws Exception {
         int code = c.getResponseCode();
         InputStream in;
         try {
@@ -696,7 +660,12 @@ final class Http {
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                remaining(deadline);
+                if (bo.size() + n > 16 * 1024 * 1024) throw new java.io.IOException("响应过大");
+                bo.write(buf, 0, n);
+            }
+            remaining(deadline);
             byte[] raw = bo.toByteArray();
 
             // 原样保留字节位：每个 char 对应一个 byte。真正的解码交给前端
@@ -708,15 +677,17 @@ final class Http {
     }
 
     /** 直接返回 UTF-8 文本（不需要字节位保留的场景） */
-    static String text(String resp) {
+    static String text(String resp) { return decodePayloadToUtf8(resp); }
+
+    static String decodePayloadToUtf8(String resp) {
         if (resp == null) return "";
         int i = resp.indexOf('|');
         if (i < 0) return resp;
-        String body = resp.substring(i + 1);
+        byte[] bytes = resp.substring(i + 1).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
         try {
-            return new String(body.getBytes("ISO-8859-1"), "UTF-8");
-        } catch (Exception e) {
-            return body;
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (java.nio.charset.CharacterCodingException legacy) {
+            return new String(bytes, java.nio.charset.Charset.forName("GBK"));
         }
     }
 

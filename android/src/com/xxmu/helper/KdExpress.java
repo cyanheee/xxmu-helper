@@ -30,7 +30,7 @@ final class KdExpress {
         } catch (Throwable e) {
             return "";
         }
-        return autoComCode(raw);
+        return autoComCode(Http.text(raw));
     }
 
     /** 从 autoComNum 的返回里取第一个**非空** comCode（纯字符串处理，便于 JVM 单测）。
@@ -75,7 +75,7 @@ final class KdExpress {
         } catch (Throwable e) {
             return "{\"ok\":false,\"why\":\"网络没通，待会儿再刷一次\"}";
         }
-        return parseQuery(raw, code);
+        return parseQuery(Http.text(raw), code);
     }
 
     /** 把快递100 的 query 返回转成统一结构（纯字符串处理，便于 JVM 单测）。 */

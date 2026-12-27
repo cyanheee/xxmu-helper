@@ -1,33 +1,11 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""敏感信息扫描：把「绝不能公开」的东西在提交前揪出来。
-
-    python -X utf8 tools/scan_secrets.py              # 扫整个仓库
-    python -X utf8 tools/scan_secrets.py --path web   # 只扫某个目录
-    python -X utf8 tools/scan_secrets.py --strict     # 有 WARN 也返回非零
-
-为什么需要它：这个项目里同时住着**要公开的东西**（前端源码、官网、工具脚本）
-和**绝不能公开的东西**（Cloudflare Token、ADMIN_KEY、签名密钥、学生的真实
-课表和作业页面快照）。靠人肉记「哪些别提交」必然漏，而且漏一次就是永久的
-—— Git 历史里的东西删不干净，别人 clone 过就扩散了。
-
-结论分三级，因为「构建产物没被忽略」和「密钥泄露」根本不是一个严重程度，
-混在一起输出会把真正的问题淹没（第一版就把 611 条构建产物和 5 条密钥
-排在同一屏里，等于没法看）：
-  【BLOCK】必须人工确认才能提交：密钥形态、真实个人信息、密钥库、真实数据快照
-  【IGNORE】构建产物，本该进 .gitignore；只要确认 .gitignore 覆盖了它就行
-  【WARN】可疑但多半是示例值：示例学号、测试手机号
-
-退出码：0 = 干净；1 = 有 BLOCK；2 = 只有 IGNORE/WARN（且未加 --strict）。
-"""
+"""扫描 Git 跟踪文件及未忽略的新文件。BLOCK 退出 1，WARN 仅 --strict 退出 2。"""
 import argparse
-import os
+import json
+from pathlib import Path
 import re
-import sys
+import subprocess
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# ---------------- BLOCK：一旦进了公开仓库就是事故 ----------------
+ROOT = Path(__file__).resolve().parents[1]
 BLOCK_PATHS = [
     (r'\.jks$', '签名密钥库'),
     (r'\.keystore$', '签名密钥库'),
@@ -72,21 +50,10 @@ SECRET_PATTERNS = [
 
 # ---------------- 个人信息 ----------------
 PII_PATTERNS = [
-    (r'\b20\d{9,11}\b', '疑似学号'),
     (r'\b1[3-9]\d{9}\b', '疑似手机号'),
     (r'\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b', '邮箱'),
 ]
-
-# 允许出现的值：占位符、示例、公开联系方式。
-# 不加白名单的话，文档里写「例如 20990009024」也会被拦，跑几次没人看就废了。
 ALLOW_VALUES = {
-    '20990009024',      # 文档示例学号
-    '20990009019',      # 历史事故记录里的示例（作者本人，已公开）
-    '20990009020',
-    '20990009021',
-    '20990009022',
-    '20990009018',
-    '20990009006',      # 界面占位符
     '202500000999',     # 测试用例
     '1097668324',       # QQ 群号（公开）
     '572833261',        # 作者 QQ（旧，历史存档仍在用）
@@ -98,215 +65,67 @@ ALLOW_VALUES = {
     '3527049930',       # 学校官方 QQ（公开信息）
     'ADMIN_KEY_HERE',   # 测试里的占位
 }
-
-# 这些文件本身就是「怎么防泄密」的说明 / 测试夹具，会引用密钥形态做例子，
-# 只扫路径不扫内容（否则文档会自己命中自己 —— check_web 上踩过一次同款）。
-SELF_REFERENTIAL = {
-    'tools/scan_secrets.py',
-    'tools/test_cfg.js',
-    'tools/test_edgecache.js',
-    'tools/test_license.js',
-    'tools/test_grab.js',
-}
-
 SKIP_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.apk', '.jar',
             '.jks', '.keystore', '.zip', '.pyc', '.so', '.dex', '.ttf',
-            '.woff', '.class', '.idsig'}
+             '.woff', '.class', '.idsig'}
+
+BLOCK_PATHS.extend([(r'\.p12$', '签名密钥库'), (r'_edgeprof_', '浏览器配置')])
+HIGH = [
+    (r'''(?i)\b(?:ks_pass|key_pass)["']?\s*[:=]\s*["'][^"'\r\n]+["']''', '签名口令'),
+    (r'''(?i)\bpass:[^\s"'${}]+''', '固定口令'),
+    (r'-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----', '私钥'),
+    (r'(?<!\d)(?!2099000)20\d{9}(?!\d)', '疑似真实学号'),
+]
 
 
-def mask(s):
-    if len(s) <= 8:
-        return s[:2] + '***'
-    return s[:4] + '***' + s[-3:]
-
-
-def walk(bases):
-    for base in bases:
-        if os.path.isfile(base):
-            yield base
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [d for d in dirnames if d not in ('.git', 'node_modules', '__pycache__')]
-            for fn in filenames:
-                yield os.path.join(dirpath, fn)
-
-
-def load_gitignore():
-    p = os.path.join(ROOT, '.gitignore')
-    pats = []
-    try:
-        with open(p, encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith('#'):
-                    continue
-                pats.append(line.lstrip('/'))
-    except OSError:
-        pass
-    return pats
-
-
-def covered_by_gitignore(rel, pats):
-    """判断 rel 是否被某条 .gitignore 规则覆盖。
-
-    只实现仓库里实际用到的那几种形态，够用且不会有意外的宽匹配：
-      · 目录规则 `foo/`         → 路径以 foo/ 开头
-      · 通配 `*.ext` / `apk/*.ext` → 用 fnmatch（支持 * 与 ?）
-      · 精确路径                → 相等或作为目录前缀
-    不实现 `**`、`!` 取反等高级语法 —— 用不到，实现了反而容易误判。
-    """
-    import fnmatch
-    for p in pats:
-        if p.endswith('/'):
-            if rel.startswith(p):
-                return True
-            continue
-        if '*' in p or '?' in p:
-            # fnmatch 的 * 会跨 / ，而 gitignore 的 * 不跨。
-            # 这里把 rel 的目录部分和文件名分开比，避免 apk/*.apk 误配 a/b.apk。
-            if '/' in p:
-                if fnmatch.fnmatch(rel, p):
-                    return True
-            else:
-                if fnmatch.fnmatch(rel.rsplit('/', 1)[-1], p):
-                    return True
-            continue
-        if rel == p or rel.startswith(p + '/') or rel.endswith('/' + p):
-            return True
-    return False
+def scan(rel, path):
+    for pat, reason in BLOCK_PATHS + BUILD_PATHS:
+        if re.search(pat, rel, re.I):
+            yield 'BLOCK', reason, 0
+            return
+    if path.suffix.lower() in SKIP_EXT:
+        return
+    if re.search(r'(?:^|/)data/(schedule|homework)\.json$', rel):
+        try:
+            data = json.loads(path.read_bytes())
+            if not isinstance(data, dict) or any(data.get(k) for k in ('user','cells','works','courses','exams')):
+                yield 'BLOCK', '个人种子', 0
+        except ValueError:
+            yield 'BLOCK', '种子损坏', 0
+    with path.open(encoding='utf8', errors='replace') as stream:
+        for n, line in enumerate(stream, 1):
+            for pattern, name, *_ in HIGH + SECRET_PATTERNS:
+                if re.search(pattern, line):
+                    yield 'BLOCK', name, n
+            for pattern, name in PII_PATTERNS:
+                if any(m[0] not in ALLOW_VALUES for m in re.finditer(pattern, line)):
+                    yield 'WARN', name, n
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--path', action='append', default=None)
-    ap.add_argument('--quiet', action='store_true')
-    ap.add_argument('--strict', action='store_true')
-    a = ap.parse_args()
-
-    bases = a.path or [ROOT]
-    block, ignore, warn, shielded = [], [], [], []
-    gi = load_gitignore()
-    scanned = 0
-
-    for f in walk(bases):
-        rel = os.path.relpath(f, ROOT).replace('\\', '/')
-        ext = os.path.splitext(f)[1].lower()
-
-        # 判据修正（v1.1.22）：BLOCK 的本意是「这东西会进仓库」，不是
-        # 「这东西存在于磁盘上」。以前只要路径命中就报 BLOCK，于是
-        # 本地留着调试快照（build_html/）、签名密钥、DEPLOY-OUT.txt
-        # 这些**已经被 .gitignore 挡住**的文件也会刷出 439 条 ——
-        # 都是误报，跑几次就没人看了，等于这个脚本失效。
-        # 现在分两档：.gitignore 已覆盖 -> shielded（跳过内容扫描）；
-        # 没覆盖 -> 才是真的 BLOCK，那才是会泄密的那一条。
-        protected = covered_by_gitignore(rel, gi)
-        hit_block = None
-        for pat, why in BLOCK_PATHS:
-            if re.search(pat, rel):
-                hit_block = why
-                break
-        if hit_block:
-            if protected:
-                shielded.append((rel, 0, hit_block, ''))
-            else:
-                block.append((rel, 0, hit_block + '（.gitignore 未覆盖！）', ''))
-        for pat, why in BUILD_PATHS:
-            if re.search(pat, rel):
-                if not protected:
-                    ignore.append((rel, 0, why + '（.gitignore 未覆盖！）', ''))
-                break
-
-        # .gitignore 已经挡住的文件不会再进仓库，里面的内容也就不会泄密，
-        # 没必要再逐行扫（还会把 build_html/ 的几百个分片读一遍，很慢）。
-        if protected or hit_block:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--path', type=Path, action='append')
+    parser.add_argument('--strict', action='store_true')
+    parser.add_argument('--quiet', action='store_true')
+    args = parser.parse_args()
+    if args.path:
+        files = (p.absolute() for base in args.path for p in
+                 (base.rglob('*') if base.is_dir() else [base]) if not p.is_dir())
+    else:
+        names = subprocess.check_output(['git','ls-files','-z','--cached','--others','--exclude-standard'], cwd=ROOT)
+        files = (ROOT/name.decode() for name in names.split(b'\0') if name)
+    counts = {'BLOCK': 0, 'WARN': 0}
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
+        if path.is_symlink() or not path.exists():
             continue
-
-        if ext in SKIP_EXT:
-            continue
-        try:
-            if os.path.getsize(f) > 2 * 1024 * 1024:
-                continue
-        except OSError:
-            continue
-
-        scanned += 1
-        try:
-            with open(f, encoding='utf-8', errors='ignore') as fh:
-                lines = fh.readlines()
-        except OSError:
-            continue
-
-        do_content = rel not in SELF_REFERENTIAL
-        for i, line in enumerate(lines, 1):
-            if not do_content:
-                break
-            for pat, name, advice in SECRET_PATTERNS:
-                m = re.search(pat, line)
-                if m and m.group(0) not in ALLOW_VALUES:
-                    block.append((rel, i, name, mask(m.group(0)) + '（' + advice + '）'))
-            for pat, name in PII_PATTERNS:
-                for m in re.finditer(pat, line):
-                    v = m.group(0)
-                    if v in ALLOW_VALUES:
-                        continue
-                    warn.append((rel, i, name, mask(v)))
-
-    if not a.quiet:
-        print('扫描了 %d 个文本文件（另有二进制按路径判定）' % scanned)
-
-    def dump(title, rows, limit=40):
-        """按「规则名下第一条 + 条数」聚合输出。
-
-        为什么不是逐条打印：build_html/ 一个目录就有几百个分片文件，
-        逐条列出来会占满整屏，人只会看到「439 条」然后关掉窗口 ——
-        等于没扫。真正要看的只是「哪条规则命中了、涉及到哪些位置」，
-        所以每条规则只给一个代表位置 + 总数。
-        """
-        if not rows:
-            return
-        by_name = {}
-        for rel, ln, name, ev in rows:
-            by_name.setdefault(name, []).append((rel, ln, ev))
-        print('\n【%s】%d 条，涉及 %d 类问题' % (title, len(rows), len(by_name)))
-        for name, items in by_name.items():
-            rel, ln, ev = items[0]
-            loc = rel + (':%d' % ln if ln else '')
-            extra = '' if len(items) == 1 else '  (共 %d 处)' % len(items)
-            print('  %-20s %-46s %s%s' % (name[:20], loc[:46], ev, extra))
-
-    dump('BLOCK 必须确认（会进仓库的）', block)
-    dump('IGNORE 构建产物', ignore)
-    dump('WARN 疑似示例值', warn)
-
-    # 被 .gitignore 挡住的敏感文件：不算问题，但要说出来，
-    # 否则「扫描说干净」和「磁盘上躺着 6 个密钥文件」看起来矛盾。
-    if shielded and not a.quiet:
-        by_name = {}
-        for rel, _ln, name, _ev in shielded:
-            by_name.setdefault(name, []).append(rel)
-        print('\n【已挡住】%d 个敏感文件在磁盘上，但 .gitignore 覆盖了，不会进仓库：'
-              % len(shielded))
-        for name, items in by_name.items():
-            print('  %-22s %s%s' % (name[:22], items[0][:46],
-                                    '' if len(items) == 1 else '  (共 %d 处)' % len(items)))
-
-    print('\n' + '=' * 68)
-    if block:
-        print('[FAIL] %d 条 BLOCK。这些不能出现在任何提交里。' % len(block))
-        print('       一旦提交过，从历史里删除要 filter-repo，所以必须在第一次提交前挡住。')
-        return 1
-    if ignore:
-        print('[FAIL] %d 个构建产物的路径没被 .gitignore 覆盖，会误提交。' % len(ignore))
-        return 1
-    if warn:
-        if a.strict:
-            print('[FAIL] %d 条 WARN（--strict 模式）。确认是示例值就加进 ALLOW_VALUES。' % len(warn))
-            return 2
-        print('[WARN] %d 条疑似示例值，人工过一眼；确认真的是示例就加进 ALLOW_VALUES。' % len(warn))
-        return 2
-    print('[PASS] 没有发现需要拦截的内容。')
-    return 0
+        for level, name, n in scan(rel, path):
+            counts[level] += 1
+            if not args.quiet and counts[level] <= 40:
+                print(level, name, re.sub(r'\d{11,}', '***', rel), n)
+    print(counts)
+    return 1 if counts['BLOCK'] else 2 if args.strict and counts['WARN'] else 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    raise SystemExit(main())
