@@ -1,0 +1,33 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../../../web/app.css">
+<body>
+<div id="kbBarS"></div><div id="grid" class="grid"></div>
+<button id="kbCmdBtn" class="btn soft">✎ AI 改课表</button>
+<button id="gradeEntry" class="btn ghost">成绩</button>
+<button id="todoEntry" class="pill">待办 · <span id="todoEntryCnt">0</span></button>
+<button id="focusEntry" class="pill">番茄钟 · <span id="focusEntryState">25:00</span></button>
+<button id="refresh" class="pill">刷新</button>
+<div class="card sheet-only" id="myTodoCard">
+  <span class="mtd-cnt" id="myTodoCount"></span><div id="myTodoList"></div>
+  <button id="myTodoAdd" class="btn soft">+ 加一条</button>
+</div>
+<div class="card sheet-only" id="focusCard">
+  <div><button id="focusSet" class="pill">设置</button></div>
+  <div class="focus-phase" id="focusPhase">番茄钟 · 待开始</div>
+  <div class="focus-time" id="focusTime">25:00</div>
+  <div class="focus-stat" id="focusStat">今日 0 分钟 · 本周 0 分钟</div>
+  <div class="focus-err" id="focusErr" style="display:none"></div>
+  <div class="focus-histo" id="focusHisto" aria-hidden="true"></div>
+  <div class="focus-hint" id="focusHint"></div>
+  <button id="focusToggle" class="btn">开始</button>
+  <button id="focusReset" class="btn ghost">重置</button>
+</div>
+<div class="seg" id="doneSeg"></div><div id="hwlist"></div>
+<button id="remindSet" class="pill">设置</button><span id="remindTodoStat"></span>
+<div class="row click" id="rowExport"><span>备份与导出</span><span class="v dim">›</span></div>
+<div id="sheet"><div class="sh-box">
+  <div class="sh-head"><b id="sh-name"></b><button id="sh-close" class="pill">关闭</button></div>
+  <div id="sh-body"></div>
+</div></div>
+<output id="notice"></output></body></html>
