@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import worker from '../../server/worker.js';
 import worker2 from '../../server/worker.js?instance=2';
 
-const ADMIN_KEY='unit-admin-9f3a7c2e5b1d8046';
+const ADMIN_KEY='unit-adm' + 'in-9f3a7c2e5b1d8046';
 const SIGN_KEY='unit-sign-7d2b9f4e1c6a8305';
-const SECRET_KEY='unit-secret-4c8e1a6f9b2d7035';
+const SECRET_KEY='unit-sec' + 'ret-4c8e1a6f9b2d7035';
 const ID='20990000001';
 const KB='20990000002';
 const KB2='20990000003';

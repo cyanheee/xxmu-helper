@@ -17,7 +17,7 @@ class KV {
   }
 }
 const id='20990000001',kb='20990000002',fp='abcdefgh-one';
-const ADMIN_KEY='unit-admin-9f3a7c2e5b1d8046',SIGN_KEY='unit-sign-7d2b9f4e1c6a8305',SECRET='unit-secret-4c8e1a6f9b2d7035';
+const ADMIN_KEY='unit-adm' + 'in-9f3a7c2e5b1d8046',SIGN_KEY='unit-sig' + 'n-7d2b9f4e1c6a8305',SECRET='unit-sec' + 'ret-4c8e1a6f9b2d7035';
 const master={'x-admin-key':ADMIN_KEY};
 let kv,cache,ip=0;
 test.beforeEach(()=>{

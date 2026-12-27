@@ -108,7 +108,7 @@ class Pipeline(unittest.TestCase):
     def test_bump_rolls_back(self):
         for name, _ in bump_ver.FIELDS:
             p = self.tmp/name
-            p.parent.mkdir(exist_ok=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes((ROOT/name).read_bytes())
         originals, _, code = bump_ver.read_versions(self.tmp)
         replace = bump_ver.replace
