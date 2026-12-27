@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -66,36 +66,43 @@ function stripJsComments(src) {
   return out;
 }
 
+function countArgsBalanced(src, openParen) {
+  let depth = 1, i = openParen + 1, commas = 0, nonSpace = false, inStr = null, escNext = false;
+  for (; i < src.length && depth > 0; i++) {
+    const ch = src[i];
+    if (inStr) {
+      if (escNext) { escNext = false; continue; }
+      if (ch === '\\') { escNext = true; continue; }
+      if (ch === inStr) inStr = null;
+      nonSpace = true; continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { inStr = ch; nonSpace = true; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') { depth--; if (depth === 0) break; }
+    else if (ch === ',' && depth === 1) { commas++; continue; }
+    if (!/\s/.test(ch)) nonSpace = true;
+  }
+  return nonSpace ? commas + 1 : 0;
+}
+
 export function findHostCalls(rawSrc) {
   const src = esbuild.transformSync(rawSrc, { loader: 'js', minify: false, legalComments: 'none', target: 'chrome61' }).code;
   const calls = [];
   const re = /\b(?:Host|host\.raw|bridge\.raw)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
   while ((m = re.exec(src)) !== null) {
-    const method = m[1];
     const openParen = re.lastIndex - 1;
-    // skip definition `function foo(`? Host.foo( is always call
-    let depth = 1, i = openParen + 1, commas = 0, nonSpace = false;
-    let inStr = null, escNext = false;
-    for (; i < src.length && depth > 0; i++) {
-      const ch = src[i], prev = src[i - 1];
-      if (inStr) {
-        if (escNext) { escNext = false; continue; }
-        if (ch === '\\') { escNext = true; continue; }
-        if (ch === inStr && !(inStr === '`' && src[i - 1] === '$')) inStr = null;
-        nonSpace = true;
-        continue;
-      }
-      if (ch === '"' || ch === "'" || ch === '`') { inStr = ch; nonSpace = true; continue; }
-      if (ch === '(' || ch === '[' || ch === '{') depth++;
-      else if (ch === ')' || ch === ']' || ch === '}') { depth--; if (depth === 0) break; }
-      else if (ch === ',' && depth === 1) { commas++; continue; }
-      if (!/\s/.test(ch)) nonSpace = true;
-    }
-    const argc = nonSpace ? commas + 1 : 0;
-    const line = src.slice(0, m.index).split('\n').length;
-    calls.push({ method, argc, line });
-    re.lastIndex = openParen + 1;
+    const argc = countArgsBalanced(src, openParen);
+    calls.push({ method: m[1], argc, line: rawSrc.slice(0, m.index).split('\n').length });
+  }
+  const bRe = /\b(?:bridge\.)?call\s*\(\s*['"]([A-Za-z_$][\w$]*)['"]\s*,/g;
+  let bm;
+  while ((bm = bRe.exec(src)) !== null) {
+    const openParen = src.indexOf('(', bm.index);
+    if (openParen < 0) continue;
+    const argc = countArgsBalanced(src, openParen) - 1; // exclude 'method' literal itself
+    const line = rawSrc.slice(0, bm.index).split('\n').length;
+    calls.push({ method: bm[1], argc, line });
   }
   return calls;
 }
@@ -110,7 +117,7 @@ function listJsFiles(dir, out = []) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2).filter(a => !a.startsWith('--'));
   const targetDirs = args.length ? args.map(d => path.resolve(ROOT, d)) : [path.join(ROOT, 'web', 'src')];
   const methods = extractHostMethods(fs.readFileSync(JAVA, 'utf8'));
@@ -130,6 +137,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       }
     }
   }
+  if (checked === 0 && !process.argv.includes('--allow-empty')) { console.error('[host-contract] FAIL: 扫描到 0 处 Host 调用，疑似未真正执行或目录为空'); process.exit(2); }
   console.log(`[host-contract] Java @JavascriptInterface 方法数=${methods.size}，扫描调用 ${checked} 处，问题 ${problems.length}`);
   for (const p of problems.slice(0, 60)) console.log('  ' + p);
   process.exit(problems.length ? 1 : 0);
