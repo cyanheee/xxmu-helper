@@ -75,10 +75,16 @@ test('校园生活、管理与设置（无头 Chromium）',async t=>{
     await p.selectOption('#admKeyCard select','release');await p.fill('#admKey','secret-test');await p.click('#admKeySave');
     assert.equal(await p.inputValue('#admKey'),'');assert.doesNotMatch(await p.evaluate(()=>JSON.stringify([__mockHostEnv.prefs,localStorage,sessionStorage])),/secret-test/);
     await p.waitForFunction(()=>document.querySelector('#admKeyMsg').textContent!=='正在验证…');
+    assert.equal(await p.getByRole('button',{name:'留言与反馈',exact:true}).count(),0);
+    assert.equal(await p.getByRole('button',{name:'全员重绑',exact:true}).count(),0);
+    await click('版本与发布');await click('强更预演');const txt=await p.innerText('#admPanel');assert.match(txt,/仅检查了 2\/45/);assert.doesNotMatch(txt,/安全|没有人会被挡住/);
+    await click('退出管理');
+    await p.selectOption('#admKeyCard select','review');await p.fill('#admKey','secret-test');await p.click('#admKeySave');
+    await p.waitForFunction(()=>document.querySelector('#admKeyMsg').textContent!=='正在验证…');
+    assert.equal(await p.getByRole('button',{name:'版本与发布',exact:true}).count(),0);
     assert.ok(await p.isVisible('#adminCard'),await p.textContent('#admKeyMsg'));await click('留言与反馈');await click('加载更多');
     await p.getByText('留言45',{exact:true}).waitFor();
     assert.match(await p.innerText('#admPanel'),/留言45/);assert.equal(await p.locator('#admPanel details').count(),45);
-    await click('版本与发布');await click('强更预演');const txt=await p.innerText('#admPanel');assert.match(txt,/仅检查了 2\/45/);assert.doesNotMatch(txt,/安全|没有人会被挡住/);
     await p.evaluate(()=>fixture.bus.emit('auth:changed',{status:'anonymous'}));assert.equal(await p.isVisible('#adminCard'),false);assert.equal(await p.textContent('#admPanel'),'');
   });
   await run('软更新、安装器回调与断网',async p=>{

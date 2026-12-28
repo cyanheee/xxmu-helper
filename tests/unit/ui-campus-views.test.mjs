@@ -8,7 +8,7 @@ import {filterWiki} from '../../web/src/ui/campus/wiki-view.js';
 import {diagnostic} from '../../web/src/ui/campus/about-view.js';
 import {downloadError} from '../../web/src/ui/campus/update-view.js';
 import {verdict} from '../../web/src/ui/campus/admin-release.js';
-import {createCampusApi,batches,sourceLabel} from '../../web/src/ui/campus/admin-view.js';
+import {createCampusApi,batches,sourceLabel,orphanConfirmation} from '../../web/src/ui/campus/admin-view.js';
 
 test('仅允许确认停止的结束态显示放水结束',()=>{
   assert.match(waterLabel({phase:'unconfirmed',status:2}),/停水尚未确认/);
@@ -47,9 +47,16 @@ test('管理登录申请发布范围；每批请求携带独立操作号与临�
   const api=createCampusApi({baseUrls:['https://example.org'],fetchImpl:async(url,opts)=>{
     const body=JSON.parse(opts.body);
     if(url.endsWith('/login'))return Response.json({ok:true,token:'mock',scope:body.scope,exp:Date.now()+60000});
-    ops.push([body.opId,opts.headers.Authorization]);return Response.json({ok:true,hasMore:ops.length<2});
+    ops.push([body.opId,opts.headers.Authorization,body.batchProtocol,body.batchId]);return Response.json({ok:true,hasMore:ops.length<2,batchId:'batch-test'});
   }});
   assert.equal((await api.adminLogin('test','release')).scope,'release');
   await batches(api.adminPost,'rebind-all',()=>{});
   assert.equal(ops.length,2);assert.ok(ops[0][0]);assert.notEqual(ops[0][0],ops[1][0]);assert.equal(ops[1][1],'Bearer mock');
+  assert.equal(ops[0][2],'v2');assert.equal(ops[1][2],'v2');assert.equal(ops[1][3],'batch-test');
+});
+
+test('图库确认携带预览令牌，缺失令牌或索引预警时不下发删除',()=>{
+  assert.deepEqual(orphanConfirmation({preview:true,token:'fixture-preview'}),{act:'orphan',confirm:true,token:'fixture-preview'});
+  assert.throws(()=>orphanConfirmation({preview:true}),/重新扫描/);
+  assert.throws(()=>orphanConfirmation({preview:true,token:'fixture-preview',warning:'索引为空'}),/停止清理/);
 });

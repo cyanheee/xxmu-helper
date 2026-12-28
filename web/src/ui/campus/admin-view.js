@@ -27,10 +27,16 @@ export const sourceLabel=s=>s==='ticket'?'服务端验票':s==='admin'?'管理�
 export async function batches(post,path,progress){
   let n=0,r;
   do {
-    r=check(await post(path,{},{idempotentRetry:true}));
+    r=check(await post(path,{batchProtocol:'v2',...(r?.batchId?{batchId:r.batchId}:{})},{idempotentRetry:true}));
     progress(`已处理 ${++n} 批`);
   } while(r.hasMore);
   return r;
+}
+
+export function orphanConfirmation(preview){
+  if(preview?.warning) throw Error('图库索引需要人工核对，已停止清理。');
+  if(!preview?.preview||typeof preview.token!=='string'||!preview.token)throw Error('清理预览已失效，请重新扫描。');
+  return {act:'orphan',confirm:true,token:preview.token};
 }
 
 function feedback(p,{node,line,button,field,ask,call,post}){
@@ -124,9 +130,10 @@ async function photos(p,{call,post,button,line,field,node,ask,release}){
   button(p,'扫描可清理项（预览，不删除）',async()=>{
     scan.replaceChildren();const result=await post('photo',{act:'orphan'});
     if(!result.preview||!Array.isArray(result.rows))throw Error('索引异常，已停止');
-    line(scan,`候选 ${result.rows.length} 张 · ${result.rows.slice(0,8).join('、')}。确认后将重新核对索引并永久删除。`,'campus-warn');
+    line(scan,`候选 ${result.rows.length} 张 · ${result.rows.slice(0,8).join('、')}。确认后将重新核对索引。`,'campus-warn');
+    if(result.warning){line(scan,'图库索引需要人工核对，已停止清理。','campus-warn');return;}
     if(result.rows.length)button(scan,'确认清理',async()=>{
-      scan.replaceChildren();const done=await post('photo',{act:'orphan',confirm:true});line(scan,`清理 ${done.removed} 张`);
+      const done=await post('photo',orphanConfirmation(result));scan.replaceChildren();line(scan,`清理 ${done.removed} 张`);
     },'btn campus-danger');
   });
   await draw(0);
@@ -176,8 +183,10 @@ export function initAdminView(ctx){
     const menu=card(root,`权限：${{review:'审核',release:'发布',all:'全部'}[s.scope]} · 有效至 ${dateText(s.exp)}`);
     button(menu,'退出管理',reset,'pill');
     const nav=node(menu,'div','','campus-grid'),out=node(root);
-    const panels={'留言与反馈':feedback,'图片审核':photos,'公告管理':notice};
-    if(s.scope!=='review')Object.assign(panels,{'用户名单':users,'版本与发布':releasePanel,'全员重绑':rebind,'操作记录':async(p,{call})=>{
+    const panels={};
+    if(s.scope!=='release')Object.assign(panels,{'留言与反馈':feedback,'图片审核':photos,'公告管理':notice});
+    if(s.scope!=='review')panels['版本与发布']=releasePanel;
+    if(s.scope==='all')Object.assign(panels,{'用户名单':users,'全员重绑':rebind,'操作记录':async(p,{call})=>{
       for(const x of (await call('adminGet','audit')).rows)line(p,`${dateText(x.at)} · ${x.act} · ${x.n}`);
     }});
     for(const [name,render] of Object.entries(panels))button(nav,name,async()=>{
