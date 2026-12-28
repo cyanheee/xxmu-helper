@@ -12,6 +12,16 @@
   let cookieClearLog = [];
   let cancelAllCount = 0;
   let netRoutes = []; // [{match:RegExp|function, handler:(req)=>{status, body, headers?}}]
+  const nativeQueue = []; // 原生事件队列（{seq,name,args}），模拟 NativeEventQueue
+  let nativeSeq = 0;
+  let readPickupSmsCalls = 0;
+
+  function enqueueNative(name, args) {
+    const seq = ++nativeSeq;
+    nativeQueue.push({ seq, name, args: Array.isArray(args) ? args : (args === undefined ? [] : [args]) });
+    if (nativeQueue.length > 200) nativeQueue.splice(0, nativeQueue.length - 200);
+    return seq;
+  }
 
   function getDomain(u) {
     try { return new URL(u).hostname.toLowerCase(); } catch { return ''; }
@@ -200,16 +210,42 @@
     },
     queryExpress(waybill) { return Host.queryExpressJson(JSON.stringify({ waybill })); },
     readPickupSms() {
+      readPickupSmsCalls++;
       return JSON.stringify({ ok: true, items: smsRows.slice() });
+    },
+    // 原生事件队列（Java NativeEventQueue 语义：poll 取全部并清空，take 按 seq 取一条）
+    pollNativeEvents() { return JSON.stringify(nativeQueue.splice(0)); },
+    takeNativeEvent(seq) {
+      const i = nativeQueue.findIndex((e) => e.seq === Number(seq));
+      if (i < 0) return '';
+      return JSON.stringify(nativeQueue.splice(i, 1)[0]);
+    },
+    getLastWipeResult(id) { return prefs.__wipeLastResult || '{}'; },
+    readCachedScheduleStatus() {
+      const raw = prefs.__file_schedule_cache || '';
+      if (!raw) return JSON.stringify({ status: prefs.__file_schedule_exists ? 'corrupt' : 'missing', data: null });
+      try { return JSON.stringify({ status: 'ok', data: JSON.parse(raw) }); } catch { return JSON.stringify({ status: 'corrupt', data: null }); }
     },
   };
   const cancelledKeys = new Set();
+
+  // 测试入队辅助：塞一条原生事件并像 Java 一样 kick 页面（__onNativeKick）
+  global.__mockPushNativeEvent = function pushNativeEvent(name, args) {
+    const seq = enqueueNative(name, args);
+    try { if (typeof global.__onNativeKick === 'function') global.__onNativeKick(); } catch {}
+    return seq;
+  };
+  global.__mockEmitNative = global.__mockPushNativeEvent;
 
   global.__mockHostEnv = {
     Host, prefs, cookies, alarms, httpCalls, smsRows, cookieClearLog,
     addRoute(match, handler) { netRoutes.push({ match, handler }); },
     clearRoutes() { netRoutes = []; },
     cancelAllCount: () => cancelAllCount,
+    readPickupSmsCount: () => readPickupSmsCalls,
+    pendingNativeEvents: () => nativeQueue.slice(),
+    pushNativeEvent: global.__mockPushNativeEvent,
+    flushNativeQueue: () => nativeQueue.splice(0),
   };
   global.Host = Host;
 })(window);
