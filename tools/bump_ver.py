@@ -7,8 +7,9 @@ from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = [
-    ('web/about.js', r'''(?<=APP_VERSION = ')[\d.]+(?=')'''),
-    ('web/index.html', r'(?<=id="aboutVer">v)[\d.]+(?=<)'),
+    ('web/src/version.js', r'''(?<=APP_VERSION = ')[\d.]+(?=')'''),
+    ('web/src/version.js', r'(?<=APP_CODE = )\d+(?=;)'),
+    ('package.json', r'(?<="version": ")[\d.]+(?=")'),
     ('android/AndroidManifest.xml', r'(?<=android:versionName=")[\d.]+(?=")'),
     ('android/AndroidManifest.xml', r'(?<=android:versionCode=")\d+(?=")'),
 ]
@@ -23,9 +24,11 @@ def read_versions(root):
         if len(hits) != 1:
             raise ValueError(f'{name} 版本声明缺失或重复')
         versions.append(hits[0])
-    if len(set(versions[:3])) != 1:
-        raise ValueError('三处版本不一致')
-    return originals, versions[0], int(versions[3])
+    names = (versions[0], versions[2], versions[3])
+    codes = (versions[1], versions[4])
+    if len(set(names)) != 1 or len(set(codes)) != 1:
+        raise ValueError('三处版本声明不一致')
+    return originals, names[0], int(codes[0])
 
 
 def replace(path, text):
@@ -44,7 +47,7 @@ def bump(version, code, root=ROOT):
     if not re.fullmatch(r'\d+\.\d+\.\d+', version) or not old < code <= 2100000000:
         raise ValueError('请检查版本名并递增版本号')
     updated = original.copy()
-    for (name, pattern), value in zip(FIELDS, [version]*3 + [str(code)]):
+    for (name, pattern), value in zip(FIELDS, [version, str(code), version, version, str(code)]):
         path = root / name
         updated[path] = re.sub(pattern, value, updated[path])
     written = []

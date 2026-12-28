@@ -22,7 +22,7 @@ function makeEnv() {
   const kv = new KV();
   const cache = new Map();
   globalThis.caches = { default: { match: k => cache.get(k.url)?.clone(), put: (k, r) => cache.set(k.url, r.clone()) } };
-  const env = { AUTH: kv, ADMIN_KEY: 'test-admi' + 'n-key-123', SIGN_KEY: 's'.repeat(40), SECRET: 'a'.repeat(40) };
+  const env = { AUTH: kv, ADMIN_KEY: 'unit-admin-' + '9f3a7c2e5b1d8046', SIGN_KEY: 'unit-sign-' + '7d2b9f4e1c6a8305', SECRET: 'unit-secret-' + '4c8e1a6f9b2d7035' };
   let ipSeq = 0;
   const fetchImpl = async (url, init = {}) => {
     const headers = { 'cf-connecting-ip': `192.0.2.${++ipSeq % 200}`, ...(init.headers || {}) };
@@ -49,7 +49,7 @@ function memoryBridge() {
 test('集成：apiClient adminLogin -> Bearer 请求管理分页路由可用', async () => {
   const { fetchImpl, base } = makeEnv();
   const api = createApiClient({ baseUrls: [base], fetchImpl });
-  const login = await api.adminLogin('test-admin-key-123');
+  const login = await api.adminLogin('unit-admin-9f3a7c2e5b1d8046');
   assert.equal(login.ok, true, JSON.stringify(login));
   assert.ok(api.getAdminToken(), '应拿到内存 token');
   const res = await api.adminListFeedback({ offset: 0, limit: 10 });
@@ -67,7 +67,7 @@ test('集成：authFlow adminLogin(password) 能登录管理会话并拿到 Bear
     account: { setUser() {}, markStatus() {} },
     baseUrl: 'https://www.xxmuhelper.top',
   });
-  const r = await flow.adminLogin({ password: 'test-admin-key-123' });
+  const r = await flow.adminLogin({ password: 'unit-admin-9f3a7c2e5b1d8046' });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(flow.isAdmin(), true);
   const hdr = flow.getAdminAuthHeader();
@@ -104,7 +104,7 @@ test('集成：留言带 reqId 重复提交在服务端只落一条', async () =
   const r2 = await api.submitFeedback({ content: '第一条测试留言', contact: '' }, { reqId: 'dedup-1' });
   assert.equal(r1.ok, true, JSON.stringify(r1));
   assert.equal(r2.ok, true, JSON.stringify(r2));
-  const login = await api.adminLogin('test-admin-key-123');
+  const login = await api.adminLogin('unit-admin-9f3a7c2e5b1d8046');
   assert.equal(login.ok, true);
   const all = await api.adminListAllFeedback({ limit: 10 });
   const count = (all.items || []).filter(x => String(x.content || x.text || '').includes('第一条测试留言')).length;

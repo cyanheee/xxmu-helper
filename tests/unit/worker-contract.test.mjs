@@ -16,7 +16,9 @@ class KV {
       cursor:String(end),list_complete:end>=names.length};
   }
 }
-const id='20990000001',kb='20990000002',fp='abcdefgh-one',master={'x-admin-key':'test'};
+const id='20990000001',kb='20990000002',fp='abcdefgh-one';
+const ADMIN_KEY='unit-adm' + 'in-9f3a7c2e5b1d8046',SIGN_KEY='unit-sig' + 'n-7d2b9f4e1c6a8305',SECRET='unit-sec' + 'ret-4c8e1a6f9b2d7035';
+const master={'x-admin-key':ADMIN_KEY};
 let kv,cache,ip=0;
 test.beforeEach(()=>{
   kv=new KV(); cache=new Map();ip++;
@@ -26,7 +28,7 @@ function send(path,b,headers=path.startsWith('admin/')?master:{}){
   const bin=b instanceof Uint8Array;
   return worker.fetch(new Request('https://local/v1/'+path,{method:b===undefined?'GET':'POST',
     body:bin?b:JSON.stringify(b),headers:{'cf-connecting-ip':'192.0.2.'+ip,'content-type':bin?'application/octet-stream':'application/json',...headers}}),
-    {AUTH:kv,ADMIN_KEY:'test',SIGN_KEY:'s'.repeat(40),SECRET:'a'.repeat(40)});
+    {AUTH:kv,ADMIN_KEY,SIGN_KEY,SECRET});
 }
 async function ok(...args){const r=await send(...args),d=await r.json();assert.equal(d.ok,true,JSON.stringify(d));return d;}
 const upload=async(n,p=1)=>(await ok(`admin/upload?ver=1.0.${n}&code=${n}&publish=${p}`,Uint8Array.of(80,75,...Array(1022).fill(n)))).apk;
@@ -53,8 +55,8 @@ test('跨页重绑及撤销保留进度',async()=>{
     await kv.put('usr:'+row.id,JSON.stringify(row),{metadata:row});
   }
   for(const action of ['rebind-all','rebind-undo']){
-    assert.equal((await ok('admin/'+action,{})).hasMore,true);
-    assert.equal((await ok('admin/'+action,{})).rows,101);
+    assert.equal((await ok('admin/'+action,{batchProtocol:'v2'})).hasMore,true);
+    assert.equal((await ok('admin/'+action,{batchProtocol:'v2'})).rows,101);
   }
   assert.equal(JSON.parse(await kv.get('usr:890100')).kb,kb);
 });
@@ -83,18 +85,23 @@ test('审核授权范围及撤销',async()=>{
 for(const raw of [null,'{','{}','[{}]'])test('图库异常 '+raw,async()=>{
   if(raw)await kv.put('ph:idx',raw);
   await kv.put('ph:p123456','x',{metadata:{at:1}});
-  assert.equal((await orphan(true)).status,503);assert.deepEqual(kv.deletes,[]);assert.equal(await kv.get('ph:idx'),raw);
+  assert.equal((await orphan()).status,503);assert.deepEqual(kv.deletes,[]);assert.equal(await kv.get('ph:idx'),raw);
 });
 test('空索引三轮保留在途与保留键',async()=>{
   for(const k of ['idx','reserved','p123456','p654321'])await kv.put('ph:'+k,k==='idx'?'[]':'x',{metadata:{at:k==='p123456'?Math.floor(Date.now()/1000):1}});
-  assert.deepEqual((await (await orphan()).json()).rows,['p654321']);assert.deepEqual(kv.deletes,[]);
-  for(let i=0;i<3;i++)assert.equal((await orphan(true)).status,200);
-  assert.deepEqual(kv.deletes,['ph:p654321']);
+  const p=await (await orphan()).json();
+  assert.deepEqual(p.rows,['p654321']);assert.ok(p.token);assert.deepEqual(kv.deletes,[]);
+  const confirm=token=>send('admin/photo',{act:'orphan',confirm:true,token});
+  const first=await confirm(p.token);assert.equal(first.status,200);assert.equal((await first.json()).removed,1);
+  const again=await confirm(p.token);assert.equal(again.status,409);
+  assert.ok(kv.deletes.includes('ph:p654321'));assert.ok(!kv.deletes.includes('ph:idx'));
 });
 test('删前重读新入索引项',async()=>{
   await kv.put('ph:idx','[]');await kv.put('ph:p123456','x',{metadata:{at:1}});
-  let n=0;kv.onGet=k=>{if(k==='ph:idx'&&++n===2)kv.data.set(k,JSON.stringify([{k:'p123456'}]));};
-  assert.equal((await orphan(true)).status,200);assert.deepEqual(kv.deletes,[]);
+  const p=await (await orphan()).json();
+  kv.data.set('ph:idx',JSON.stringify([{k:'p123456'}]));
+  const r=await send('admin/photo',{act:'orphan',confirm:true,token:p.token});
+  const d=await r.json();assert.equal(r.status,200);assert.equal(d.removed,0);assert.deepEqual(kv.deletes.filter(x=>x.startsWith('ph:p')),[]);
 });
 test('候选隔离及删除',async()=>{
   const a=await upload(1),b=await upload(2,0);
@@ -119,8 +126,14 @@ for(const [range,status,cr] of [['',200,null],['5-9',206,'bytes 5-9/10'],['7-',2
 for(const [hash,start,valid] of [['a',2,true],['a',3,false],['b',2,false],['',2,false]])test(`Pages ${hash} ${start}`,async t=>{
   t.mock.method(globalThis,'fetch',async()=>new Response('23',{status:206,headers:{'content-range':`bytes ${start}-3/10`,'content-length':'2','x-apk-sha256':hash.repeat(64)}}));
   const req=new Request('https://local/v1/apk?v=aaaaaaaaaaaa',{headers:{range:'bytes=2-3'}});
-  const r=await pages.fetch(req);assert.equal(cache.size,Number(valid));assert.equal(await r.text(),'23');
-  if(valid)assert.equal((await pages.fetch(req)).headers.get('x-pages-cache'),'hit');else assert.equal(r.headers.get('cache-control'),'no-store');
+  const r=await pages.fetch(req);
+  if(valid){
+    assert.equal(cache.size,1);assert.equal(await r.text(),'23');
+    assert.equal((await pages.fetch(req)).headers.get('x-pages-cache'),'hit');
+  }else{
+    assert.equal(cache.size,0);assert.equal(r.status,502);
+    assert.equal(r.headers.get('cache-control'),'no-store');
+  }
 });
 test('并发最后一席',async()=>{
   await activate('one');await activate('two');
@@ -164,7 +177,7 @@ test('强更开关与可达性',async()=>{
 });
 test('预演截断与未知',async()=>{
   for(let i=0;i<41;i++){const id=String(100000+i);await kv.put('usr:'+id,JSON.stringify({id}));}
-  const r=await ok('admin/versioncheck',{minCode:1});assert.equal(r.coverageComplete,false);assert.equal(r.unknownCount,40);assert.equal(r.estimatedTotal,41);
+  const r=await ok('admin/versioncheck',{minCode:1,batchProtocol:'v2'});assert.equal(r.coverageComplete,false);assert.equal(r.unknownCount,40);assert.equal(r.estimatedTotal,41);
 });
 test('反馈重试及分页',async()=>{
   const b={fp,reqId:'one',text:'测试'};assert.deepEqual(await ok('feedback',b),await ok('feedback',b));
